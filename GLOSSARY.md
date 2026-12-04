@@ -1,0 +1,45 @@
+# lightsout
+
+A tool that takes a ticket-sized piece of software work and finishes it unattended, asking a human only when an open point genuinely needs one.
+
+## Work
+
+**Task**:
+One ticket-sized piece of work handed to lightsout, which ends in exactly one Delivery.
+_Avoid_: job, ticket (the ticket is where a Task can come from, not the Task itself), issue
+
+**Run**:
+One bounded attempt at a Task. A Task that pauses for an answer resumes in a new Run.
+_Avoid_: session, attempt, execution
+
+**Assumption**:
+A decision lightsout made without asking a human, always recorded so a reviewer can check it.
+_Avoid_: guess, default
+
+## Asking
+
+**Readiness check**:
+A judgement, made before any code is read, of whether a Task's text is clear enough to start.
+_Avoid_: triage, grooming
+
+**Intent check**:
+A judgement, made by a separate agent after exploring the code, of whether to ask about each open point or to assume.
+_Avoid_: uncertainty check, self-check
+
+**Ask channel**:
+Where lightsout sends a question: `none` (assume and record), `notify` (ping the owner and wait, with a timeout) or `ticket` (comment on the ticket, pause, resume on reply).
+_Avoid_: BA channel, "you" channel
+
+## Edges
+
+**Intake**:
+Where a Task comes from: the command line, a markdown file, a GitHub issue or a Jira ticket.
+_Avoid_: source, input, trigger
+
+**Gate**:
+The checks lightsout runs itself, outside the agent's reach, to decide whether a Delivery may be marked ready. The agent saying "tests pass" never counts.
+_Avoid_: CI, checks, verification
+
+**Delivery**:
+How a finished Task leaves lightsout: a commit, a branch or a pull request.
+_Avoid_: output, result, handoff
