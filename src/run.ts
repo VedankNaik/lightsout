@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+﻿import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { runAgent } from "./agent.ts";
@@ -6,8 +6,9 @@ import type { Target } from "./config.ts";
 import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
-import { commentOnIssue, commentOnWorkItem, issueOf, loadTask, outcomeComment, workItemOf } from "./intake.ts";
+import { issueOf, loadTask, postStatus, statusComment, workItemOf } from "./intake.ts";
 import { parseResult } from "./result.ts";
+import { saveTask, type State, type TaskRecord } from "./task.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
 export type Outcome = "committed" | "no-changes" | "failed" | "stopped";
@@ -42,92 +43,118 @@ function removeWorktree(repo: string, worktree: string): boolean {
   }
 }
 
-/** One Task end to end: intake, worktree, Setup, agent Run, Gate with repairs, Delivery, ledger line. */
-export function run(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout")) {
+/** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; post: typeof postStatus };
+const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, post: postStatus };
+
+/** Move to a state, save the record, and keep the ticket's status comment current. A failed comment is recorded, never fatal. */
+function setState(rec: TaskRecord, state: State, o: { home: string; target: Target; deps: Deps }, patch: Partial<TaskRecord> = {}) {
+  Object.assign(rec, patch, { state });
+  rec.history.push({ state, at: new Date().toISOString() });
+  if (/^(github|azure-boards):/.test(rec.task.source)) {
+    try {
+      rec.statusCommentId = o.deps.post(o.target.path, rec.task.source, statusComment(state, rec), rec.statusCommentId) ?? rec.statusCommentId;
+    } catch (e) {
+      rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+    }
+  }
+  saveTask(rec, o.home);
+}
+
+/** Load the Task, make the worktree and save the record in `intake`. */
+export function start(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
   const task = loadTask(target.intake, ref, target.path);
-  const issue = issueOf(task);
-  const workItem = workItemOf(task);
-  const id = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
-  const branch = `lightsout/${id}-${slugOf(task.title)}`;
-  const runDir = join(home, "runs", targetName, id);
-  const worktree = join(home, "worktrees", targetName, id);
+  const runId = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+  const branch = `lightsout/${runId}-${slugOf(task.title)}`;
+  const runDir = join(home, "runs", targetName, runId);
+  const worktree = join(home, "worktrees", targetName, runId);
   mkdirSync(runDir, { recursive: true });
+  const base = baseRef(target.path, target.base);
+  addWorktree(target.path, worktree, branch, base);
+  const rec: TaskRecord = { target: targetName, runId, task, state: "intake", branch, worktree, base, runDir, costUsd: 0, history: [] };
+  setState(rec, "intake", { home, target, deps });
+  return rec;
+}
 
-  const from = baseRef(target.path, target.base);
-  addWorktree(target.path, worktree, branch, from);
-  const finish = (outcome: Outcome, reason: string, costUsd = 0, parsed?: ReturnType<typeof parseResult>, removed = false, pr?: string) => {
-    const record: Record<string, unknown> & { outcome: Outcome } = { at: new Date().toISOString(), target: targetName, task: task.title, taskId: task.id, branch, outcome, reason, pr, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd, run: runDir, worktree: removed ? undefined : worktree };
-    if (issue || workItem) {
-      try {
-        const text = outcomeComment({ outcome, reason, pr, branch });
-        if (issue) commentOnIssue(target.path, issue, text);
-        else commentOnWorkItem(target.path, workItem!, text);
-      } catch (e) {
-        record.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
-      }
-    }
-    appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(record)}\n`);
-    return record;
+/** Continue a saved record from its current state until `done` or `stopped`, saving after every change. Writes the ledger line at the end. */
+export function advance(rec: TaskRecord, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord & { outcome: Outcome } {
+  const o = { home, target, deps };
+  const { runDir, worktree, base } = rec;
+  const stop = (reason: string, outcome: Outcome = "failed") => {
+    setState(rec, "stopped", o, { reason });
+    return outcome;
   };
-  const setup = runCommands(worktree, target.setup);
-  writeFileSync(join(runDir, "setup.log"), setup.output);
-  if (!setup.ok) return finish("failed", "setup failed, see setup.log");
-
-  const prompt = promptFor(task.body, target.instructions);
-  writeFileSync(join(runDir, "prompt.md"), prompt);
-
-  const agentOpts = {
-    cwd: worktree,
-    prompt,
-    model: target.model,
-    maxTurns: target.caps.maxTurns,
-    maxBudgetUsd: target.caps.maxBudgetUsd,
-    timeoutMs: target.caps.wallMinutes * 60_000,
-  };
-  const agent = runAgent(agentOpts);
-  writeFileSync(join(runDir, "agent.json"), agent.stdout);
-  writeFileSync(join(runDir, "agent.err"), agent.stderr);
-
   let outcome: Outcome = "failed";
-  let costUsd = agent.costUsd;
-  let reason = agent.reason;
   let removed = false;
-  let pr: string | undefined;
-  const parsed = agent.ok ? parseResult(agent.text) : undefined;
-  if (parsed?.result) writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(parsed.result.assumptions, null, 2));
-  if (parsed?.reason) {
-    // No valid result or a question: stop and keep the worktree, nothing is committed for the agent.
-    outcome = "stopped";
-    reason = parsed.reason;
-  } else if (agent.ok) {
-    // The Gate decides, not the agent's claim; a Gate that still fails after the repair rounds delivers nothing.
-    const gate = gateWithRepairs({
-      cwd: worktree,
-      base: from,
-      gate: target.gate,
-      rounds: target.caps.repairRounds,
-      sessionId: agent.sessionId,
-      repair: (p, resume) => runAgent({ ...agentOpts, prompt: p, resume }),
-    });
-    costUsd += gate.costUsd;
-    writeFileSync(join(runDir, "gate.log"), gate.output);
-    if (!gate.ok) return finish("failed", gate.reason, costUsd, parsed);
-    if (git(worktree, ["status", "--porcelain"])) {
-      git(worktree, ["add", "-A"]);
-      git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${id}`]);
-    }
-    outcome = Number(git(worktree, ["rev-list", "--count", `${from}..HEAD`])) > 0 ? "committed" : "no-changes";
-    if (outcome === "committed" && target.delivery !== "commit") {
+  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000 };
+
+  while (rec.state !== "done" && rec.state !== "stopped") {
+    if (rec.state === "intake") {
+      const setup = runCommands(worktree, target.setup);
+      writeFileSync(join(runDir, "setup.log"), setup.output);
+      if (setup.ok) setState(rec, "build", o);
+      else outcome = stop("setup failed, see setup.log");
+    } else if (rec.state === "build") {
+      agentOpts.prompt = promptFor(rec.task.body, target.instructions);
+      writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
+      const agent = deps.agent(agentOpts);
+      writeFileSync(join(runDir, "agent.json"), agent.stdout);
+      writeFileSync(join(runDir, "agent.err"), agent.stderr);
+      rec.costUsd += agent.costUsd;
+      rec.sessionId = agent.sessionId;
+      if (!agent.ok) { outcome = stop(agent.reason); continue; }
+      const parsed = parseResult(agent.text);
+      if (parsed.result) {
+        writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(parsed.result.assumptions, null, 2));
+        rec.summary = parsed.result.summary;
+        rec.assumptions = parsed.result.assumptions;
+      }
+      // No valid result or a question: stop and keep the worktree, nothing is committed for the agent.
+      if (parsed.reason) outcome = stop(parsed.reason, "stopped");
+      else setState(rec, "verify", o);
+    } else if (rec.state === "verify") {
+      // The Gate decides, not the agent's claim; a Gate that still fails after the repair rounds delivers nothing.
+      const gate = deps.gate({
+        cwd: worktree,
+        base,
+        gate: target.gate,
+        rounds: target.caps.repairRounds,
+        sessionId: rec.sessionId,
+        repair: (p, resume) => deps.agent({ ...agentOpts, prompt: p, resume }),
+      });
+      rec.costUsd += gate.costUsd;
+      writeFileSync(join(runDir, "gate.log"), gate.output);
+      if (!gate.ok) { outcome = stop(gate.reason); continue; }
+      if (git(worktree, ["status", "--porcelain"])) {
+        git(worktree, ["add", "-A"]);
+        git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
+      }
+      setState(rec, "ship", o);
+    } else if (rec.state === "ship") {
+      const issue = issueOf(rec.task);
+      outcome = Number(git(worktree, ["rev-list", "--count", `${base}..HEAD`])) > 0 ? "committed" : "no-changes";
       try {
-        pr = deliver({ delivery: target.delivery, repo: target.path, worktree, branch, base: target.base, task: task.title, workItem, body: prBody(parsed?.result?.summary ?? "", parsed?.result?.assumptions ?? [], gate.output) + (issue ? `\nCloses #${issue}\n` : "") });
+        if (outcome === "committed" && target.delivery !== "commit") {
+          const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
+          const body = prBody(rec.summary ?? "", rec.assumptions ?? [], gateOutput) + (issue ? `\nCloses #${issue}\n` : "");
+          rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
+        }
       } catch (e) {
         const err = e as { stderr?: string; message: string };
-        return finish("failed", `delivery failed: ${(err.stderr || err.message).trim()}`, costUsd, parsed);
+        outcome = stop(`delivery failed: ${(err.stderr || err.message).trim()}`);
+        continue;
       }
+      // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
+      if (outcome === "committed") removed = removeWorktree(target.path, worktree);
+      setState(rec, "done", o);
+    } else {
+      outcome = stop(`cannot advance from ${rec.state}`);
     }
-    // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
-    if (outcome === "committed") removed = removeWorktree(target.path, worktree);
   }
 
-  return finish(outcome, reason, costUsd, parsed, removed, pr);
+  const task = rec.task;
+  const line = { at: new Date().toISOString(), target: rec.target, task: task.title, taskId: task.id, branch: rec.branch, outcome, reason: rec.reason ?? "", pr: rec.pr, summary: rec.summary, assumptions: rec.assumptions, costUsd: rec.costUsd, run: runDir, worktree: removed ? undefined : worktree, commentError: rec.commentError };
+  appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(line)}\n`);
+  return Object.assign(rec, { outcome });
 }
+
