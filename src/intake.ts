@@ -104,6 +104,8 @@ export function fetchComments(cwd: string, source: string): string[] {
 /** The replies: unmarked comments after the last marked one (lightsout's question comes after its status comments). */
 export function repliesAfterQuestion(bodies: string[]): string[] {
   const last = bodies.map((b) => b.includes(STATUS_MARK)).lastIndexOf(true);
+  // No lightsout comment means the question never reached the ticket, so older comments aren't answers.
+  if (last === -1) return [];
   return bodies.slice(last + 1).filter((b) => !b.includes(STATUS_MARK));
 }
 
