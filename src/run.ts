@@ -68,7 +68,7 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
 /** Load the Task, make the worktree and save the record in `intake`. */
 export function start(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
   const task = loadTask(target.intake, ref, target.path);
-  const runId = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+  const runId = new Date().toISOString().replace(/\D/g, "").slice(0, 17);
   const branch = `lightsout/${runId}-${slugOf(task.title)}`;
   const runDir = join(home, "runs", targetName, runId);
   const worktree = join(home, "worktrees", targetName, runId);

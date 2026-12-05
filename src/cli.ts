@@ -41,12 +41,17 @@ if (command === "watch") {
     process.exit(2);
   }
   const target = loadTarget(join(root, "targets", `${targetName}.json`));
+  // Ctrl+C quits at once while sleeping; mid-round it lets the current resume finish first.
   let stopped = false;
+  let inRound = false;
   process.on("SIGINT", () => {
+    if (!inRound) process.exit(0);
     stopped = true;
   });
   while (!stopped) {
+    inRound = true;
     console.log(watchRound(targetName, target));
+    inRound = false;
     if (!stopped) await new Promise((r) => setTimeout(r, every * 60_000));
   }
   process.exit(0);

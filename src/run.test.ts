@@ -125,7 +125,6 @@ test("watch: a round resumes the waiting Task with a reply, leaves the other, an
   const a = start("t", s.target, "Add a thing", s.home, s.deps);
   a.task.source = "github:1";
   advance(a, s.target, s.home, s.deps);
-  await new Promise((r) => setTimeout(r, 1100)); // run ids have one-second resolution
   const b = start("t", s.target, "Add another", s.home, s.deps);
   b.task.source = "github:2";
   advance(b, s.target, s.home, s.deps);
