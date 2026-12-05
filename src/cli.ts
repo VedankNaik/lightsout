@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTarget } from "./config.ts";
-import { advance, start } from "./run.ts";
-import { statusLines } from "./task.ts";
+import { advance, findReply, resume, start } from "./run.ts";
+import { loadTaskRecord, statusLines } from "./task.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 if (existsSync(join(root, ".env"))) process.loadEnvFile(join(root, ".env"));
@@ -14,8 +14,27 @@ if (command === "status") {
   console.log(lines.length ? lines.join("\n") : "no open Tasks");
   process.exit(0);
 }
+if (command === "resume") {
+  const [runId, ...rest] = words;
+  const i = rest.indexOf("--reply");
+  const reply = i >= 0 ? rest[i + 1] : undefined;
+  if (!targetName || !runId || (i >= 0 && reply === undefined)) {
+    console.error('usage: pnpm lightsout resume <target> <run id> [--reply "<text>"]');
+    process.exit(2);
+  }
+  const target = loadTarget(join(root, "targets", `${targetName}.json`));
+  const rec = loadTaskRecord(targetName, runId);
+  const text = findReply(rec, target, reply);
+  if (!text) {
+    console.log(`${runId} is still waiting for a reply`);
+    process.exit(0);
+  }
+  const record = advance(resume(rec, target, text), target);
+  console.log(JSON.stringify(record, null, 2));
+  process.exit(record.outcome === "failed" ? 1 : 0);
+}
 if (command !== "run" || !targetName || words.length === 0) {
-  console.error('usage: pnpm lightsout run <target> "<task text>"\n       pnpm lightsout status [<target>]');
+  console.error('usage: pnpm lightsout run <target> "<task text>"\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout status [<target>]');
   process.exit(2);
 }
 

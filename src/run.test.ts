@@ -5,7 +5,8 @@ import { beforeAll, expect, test } from "vitest";
 import type { AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { git } from "./git.ts";
-import { advance, start, type Deps } from "./run.ts";
+import { repliesAfterQuestion } from "./intake.ts";
+import { advance, findReply, resume, start, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
 beforeAll(() => {
@@ -40,6 +41,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
       posts.push({ text, id });
       return id ?? "99";
     },
+    comments: () => [],
   };
   const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
@@ -59,18 +61,63 @@ test("advance: intake to done, saving every state and keeping one status comment
   expect(s.posts.at(-1)!.text).toBe("lightsout: **done**\n\nhttps://x/pr/1\n\n<!-- lightsout -->");
 });
 
-test("advance: a question stops the Task with the reason, and a failing comment does not", () => {
+test("advance: a question waits, posts its own marked comment, and a failing comment does not stop it", () => {
   const s = setup({ agentText: result({ question: "which db?" }) });
-  s.deps.post = () => {
-    throw new Error("no network");
-  };
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   rec.task.source = "github:5";
-  const out = advance(rec, s.target, s.home, s.deps);
-  expect(out.outcome).toBe("stopped");
-  const saved = loadTaskRecord("t", rec.runId, s.home);
-  expect(saved).toMatchObject({ state: "stopped", reason: "agent asked: which db?", commentError: "no network" });
-  expect(saved.history.map((h) => h.state)).toEqual(["intake", "build", "stopped"]);
+  advance(rec, s.target, s.home, s.deps);
+  expect(s.posts.at(-1)!.text).toBe("lightsout has a question:\n\nwhich db?\n\n<!-- lightsout -->");
+  expect(s.posts.at(-1)!.id).toBeUndefined();
+
+  const f = setup({ agentText: result({ question: "which db?" }) });
+  const rec2 = start("t", f.target, "Add a thing", f.home, f.deps);
+  rec2.task.source = "github:5";
+  f.deps.post = () => {
+    throw new Error("no network");
+  };
+  const out = advance(rec2, f.target, f.home, f.deps);
+  expect(out.outcome).toBe("waiting");
+  const saved = loadTaskRecord("t", rec2.runId, f.home);
+  expect(saved).toMatchObject({ state: "waiting", waitingFor: { kind: "question", text: "which db?" }, sessionId: "s1", commentError: "no network" });
+  expect(saved.history.map((h) => h.state)).toEqual(["intake", "build", "waiting"]);
+});
+
+test("replies: only unmarked comments after the question count", () => {
+  const m = "<!-- lightsout -->";
+  expect(repliesAfterQuestion(["old chatter", `status ${m}`, `question ${m}`, "use sqlite", "and WAL"])).toEqual(["use sqlite", "and WAL"]);
+  expect(repliesAfterQuestion([`question ${m}`])).toEqual([]);
+});
+
+test("resume: a reply from the ticket or --reply resumes the session and reaches done", () => {
+  const s = setup({ agentText: result({ question: "which db?" }) });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.source = "github:5";
+  advance(rec, s.target, s.home, s.deps);
+  s.deps.comments = () => [`q <!-- lightsout -->`];
+  expect(findReply(rec, s.target, undefined, s.deps)).toBeUndefined();
+  s.deps.comments = () => [`q <!-- lightsout -->`, "use sqlite"];
+  expect(findReply(rec, s.target, undefined, s.deps)).toBe("use sqlite");
+
+  const seen: { prompt: string; resume?: string }[] = [];
+  s.deps.agent = (opts) => {
+    seen.push({ prompt: opts.prompt, resume: opts.resume });
+    return agentRun(result());
+  };
+  const out = advance(resume(rec, s.target, "use sqlite", s.home, s.deps), s.target, s.home, s.deps);
+  expect(out.outcome).toBe("committed");
+  expect(seen).toHaveLength(1);
+  expect(seen[0].resume).toBe("s1");
+  expect(seen[0].prompt).toContain("use sqlite");
+  expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "done" });
+});
+
+test("resume: text Tasks have no ticket to read, so only --reply works", () => {
+  const s = setup({ agentText: result({ question: "which db?" }) });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  s.deps.comments = () => [];
+  expect(findReply(rec, s.target, undefined, s.deps)).toBeUndefined();
+  expect(findReply(rec, s.target, "sqlite", s.deps)).toBe("sqlite");
 });
 
 test("advance: a failing Gate stops the Task", () => {

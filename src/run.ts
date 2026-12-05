@@ -6,12 +6,12 @@ import type { Target } from "./config.ts";
 import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
-import { issueOf, loadTask, postStatus, statusComment, workItemOf } from "./intake.ts";
+import { fetchComments, issueOf, loadTask, postStatus, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { parseResult } from "./result.ts";
 import { saveTask, type State, type TaskRecord } from "./task.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
-export type Outcome = "committed" | "no-changes" | "failed" | "stopped";
+export type Outcome = "committed" | "no-changes" | "failed" | "stopped" | "waiting";
 
 export function slugOf(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
@@ -22,15 +22,19 @@ const promptFor = (task: string, instructions: string) => `You are working unatt
 ## Task
 
 ${task}
-${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}
+${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}${CONTRACT}`;
+
+const CONTRACT = `
 ## Rules
 
 - Work only in this repository.
 - Commit your work in small commits with clear messages. Never push.
 - Your last message must be only this JSON object, nothing else:
   {"summary": "what you did", "assumptions": [{"point": "the open point", "assumed": "what you assumed", "why": "why", "risk": "low" | "high"}], "question": "only if you cannot go on"}
-  List every decision you took on an open point as an assumption (use [] if none). Set "question" only if you cannot continue; the Run then stops. Without a valid JSON result the Run stops.
+  List every decision you took on an open point as an assumption (use [] if none). Set "question" only if you cannot continue; the Run then waits for a reply. Without a valid JSON result the Run stops.
 `;
+
+const quoteReply = (reply: string) => `Your question was answered:\n\n${reply}\n`;
 
 // git worktree remove fails on Windows inside pnpm's node_modules ("Directory not empty"), so Node deletes it.
 function removeWorktree(repo: string, worktree: string): boolean {
@@ -44,8 +48,8 @@ function removeWorktree(repo: string, worktree: string): boolean {
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; post: typeof postStatus };
-const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, post: postStatus };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; post: typeof postStatus; comments: typeof fetchComments };
+const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, post: postStatus, comments: fetchComments };
 
 /** Move to a state, save the record, and keep the ticket's status comment current. A failed comment is recorded, never fatal. */
 function setState(rec: TaskRecord, state: State, o: { home: string; target: Target; deps: Deps }, patch: Partial<TaskRecord> = {}) {
@@ -76,6 +80,19 @@ export function start(targetName: string, target: Target, ref: string, home = jo
   return rec;
 }
 
+/** The reply to a waiting question: `reply`, else the unmarked ticket comments after the question. Undefined while there is none. */
+export function findReply(rec: TaskRecord, target: Target, reply?: string, deps = realDeps): string | undefined {
+  if (rec.state !== "waiting" || rec.waitingFor?.kind !== "question") throw new Error(`Task ${rec.runId} is not waiting for an answer to a question (${rec.state})`);
+  const text = reply ?? repliesAfterQuestion(deps.comments(target.path, rec.task.source)).join("\n\n");
+  return text.trim() || undefined;
+}
+
+/** Hand a reply to a waiting Task: the next `advance` resumes its agent session with it. */
+export function resume(rec: TaskRecord, target: Target, reply: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
+  setState(rec, "build", { home, target, deps }, { waitingFor: undefined, reply: quoteReply(reply) });
+  return rec;
+}
+
 /** Continue a saved record from its current state until `done` or `stopped`, saving after every change. Writes the ledger line at the end. */
 export function advance(rec: TaskRecord, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord & { outcome: Outcome } {
   const o = { home, target, deps };
@@ -88,16 +105,18 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   let removed = false;
   const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000 };
 
-  while (rec.state !== "done" && rec.state !== "stopped") {
+  while (rec.state !== "done" && rec.state !== "stopped" && rec.state !== "waiting") {
     if (rec.state === "intake") {
       const setup = runCommands(worktree, target.setup);
       writeFileSync(join(runDir, "setup.log"), setup.output);
       if (setup.ok) setState(rec, "build", o);
       else outcome = stop("setup failed, see setup.log");
     } else if (rec.state === "build") {
-      agentOpts.prompt = promptFor(rec.task.body, target.instructions);
+      const resume = rec.reply ? rec.sessionId : undefined;
+      agentOpts.prompt = rec.reply && resume ? `${rec.reply}\n${CONTRACT}` : promptFor(rec.task.body, target.instructions);
       writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
-      const agent = deps.agent(agentOpts);
+      const agent = deps.agent({ ...agentOpts, resume });
+      rec.reply = undefined;
       writeFileSync(join(runDir, "agent.json"), agent.stdout);
       writeFileSync(join(runDir, "agent.err"), agent.stderr);
       rec.costUsd += agent.costUsd;
@@ -109,8 +128,18 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         rec.summary = parsed.result.summary;
         rec.assumptions = parsed.result.assumptions;
       }
-      // No valid result or a question: stop and keep the worktree, nothing is committed for the agent.
-      if (parsed.reason) outcome = stop(parsed.reason, "stopped");
+      // A question waits for a reply, keeping worktree and session; no valid result stops, nothing is committed for the agent.
+      if (parsed.result?.question) {
+        const q = parsed.result.question;
+        setState(rec, "waiting", o, { waitingFor: { kind: "question", text: q } });
+        try {
+          deps.post(target.path, rec.task.source, questionComment(q));
+        } catch (e) {
+          rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+          saveTask(rec, home);
+        }
+        outcome = "waiting";
+      } else if (parsed.reason) outcome = stop(parsed.reason, "stopped");
       else setState(rec, "verify", o);
     } else if (rec.state === "verify") {
       // The Gate decides, not the agent's claim; a Gate that still fails after the repair rounds delivers nothing.

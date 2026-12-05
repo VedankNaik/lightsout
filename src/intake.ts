@@ -84,6 +84,29 @@ export const workItemOf = (task: Task): string | undefined => /^azure-boards:(\d
 
 export const STATUS_MARK = "<!-- lightsout -->";
 
+/** A question on the ticket as its own comment, ending with the marker. */
+export const questionComment = (q: string): string => `lightsout has a question:\n\n${q}\n\n${STATUS_MARK}`;
+
+/** The comment bodies of a ticket in order, oldest first. Text and file Tasks have none. Azure bodies are HTML, turned to text unless marked. */
+export function fetchComments(cwd: string, source: string): string[] {
+  const issue = /^github:(\d+)$/.exec(source)?.[1];
+  const item = /^azure-boards:(\d+)$/.exec(source)?.[1];
+  if (item) {
+    const out = az(["devops", "invoke", "--area", "wit", "--resource", "comments", "--route-parameters", `workItemId=${item}`, "--api-version", "7.1-preview", "--output", "json"], cwd);
+    const list = z.object({ comments: z.array(z.object({ text: z.string() })) }).parse(JSON.parse(out)).comments;
+    return list.map((c) => (c.text.includes(STATUS_MARK) ? c.text : htmlToText(c.text)));
+  }
+  if (!issue) return [];
+  const out = execFileSync("gh", ["api", `repos/{owner}/{repo}/issues/${issue}/comments`, "--paginate", "--slurp"], { cwd, encoding: "utf8", stdio: "pipe" });
+  return z.array(z.array(z.object({ body: z.string() }))).parse(JSON.parse(out)).flat().map((c) => c.body);
+}
+
+/** The replies: unmarked comments after the last marked one (lightsout's question comes after its status comments). */
+export function repliesAfterQuestion(bodies: string[]): string[] {
+  const last = bodies.map((b) => b.includes(STATUS_MARK)).lastIndexOf(true);
+  return bodies.slice(last + 1).filter((b) => !b.includes(STATUS_MARK));
+}
+
 /** The one status comment on a ticket: the state, the PR link or the reason when there is one, then the marker. */
 export function statusComment(state: string, r: { pr?: string; reason?: string } = {}): string {
   const extra = r.pr ? `\n\n${r.pr}` : r.reason ? `\n\n${r.reason}` : "";
