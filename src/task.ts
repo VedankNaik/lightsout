@@ -62,7 +62,8 @@ export function statusLines(target?: string, home = defaultHome(), now = Date.no
   return listTasks(target, home)
     .filter((r) => r.state !== "done")
     .map((r) => {
-      const w = r.waitingFor ? ` | waiting for ${r.waitingFor.kind}: ${r.waitingFor.text}` : "";
+      const first = r.waitingFor?.text.split("\n").map((l) => l.replace(/[*#]/g, "").trim()).find((l) => l && l !== "Plan") ?? "";
+      const w = r.waitingFor ? ` | waiting for ${r.waitingFor.kind}: ${first.slice(0, 80)}` : "";
       return `${r.target} ${r.runId} ${r.state} ${ago(now - Date.parse(r.history[0].at))} ${r.task.title}${w}`;
     });
 }
