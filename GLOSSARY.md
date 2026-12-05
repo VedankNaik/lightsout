@@ -27,7 +27,7 @@ A judgement, made by a separate agent after exploring the code, of whether to as
 _Avoid_: uncertainty check, self-check
 
 **Ask channel**:
-Where lightsout sends a question: `none` (assume and record), `notify` (ping the owner and wait, with a timeout) or `ticket` (comment on the ticket, pause, resume on reply).
+Where lightsout sends a question: `none` (assume and record), `notify` (ping the owner and wait; on timeout a low-risk question takes its recommended default as an Assumption and a high-risk one blocks the Task) or `ticket` (comment on the ticket, pause, resume on reply).
 _Avoid_: BA channel, "you" channel
 
 ## Edges
