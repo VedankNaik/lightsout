@@ -18,6 +18,8 @@ const TaskRecord = z.object({
   runDir: z.string(),
   sessionId: z.string().optional(),
   waitingFor: z.object({ kind: z.enum(["question", "plan"]), text: z.string() }).optional(),
+  /** A reply to hand the resumed agent session on the next build. */
+  reply: z.string().optional(),
   costUsd: z.number(),
   pr: z.string().optional(),
   reason: z.string().optional(),
