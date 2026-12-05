@@ -103,6 +103,7 @@ export function run(targetName: string, target: Target, ref: string, home = join
     // The Gate decides, not the agent's claim; a Gate that still fails after the repair rounds delivers nothing.
     const gate = gateWithRepairs({
       cwd: worktree,
+      base: from,
       gate: target.gate,
       rounds: target.caps.repairRounds,
       sessionId: agent.sessionId,
