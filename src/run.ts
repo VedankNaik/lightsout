@@ -6,6 +6,7 @@ import type { Target } from "./config.ts";
 import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
+import { commentOnIssue, issueOf, loadTask, outcomeComment } from "./intake.ts";
 import { parseResult } from "./result.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
@@ -42,9 +43,11 @@ function removeWorktree(repo: string, worktree: string): boolean {
 }
 
 /** One Task from text to a local commit (ticket #1): worktree, one agent Run, commit, ledger line. */
-export function run(targetName: string, target: Target, task: string, home = join(homedir(), ".lightsout")) {
+export function run(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout")) {
+  const task = loadTask(target.intake, ref, target.path);
+  const issue = issueOf(task);
   const id = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
-  const branch = `lightsout/${id}-${slugOf(task)}`;
+  const branch = `lightsout/${id}-${slugOf(task.title)}`;
   const runDir = join(home, "runs", targetName, id);
   const worktree = join(home, "worktrees", targetName, id);
   mkdirSync(runDir, { recursive: true });
@@ -52,7 +55,14 @@ export function run(targetName: string, target: Target, task: string, home = joi
   const from = baseRef(target.path, target.base);
   addWorktree(target.path, worktree, branch, from);
   const finish = (outcome: Outcome, reason: string, costUsd = 0, parsed?: ReturnType<typeof parseResult>, removed = false, pr?: string) => {
-    const record = { at: new Date().toISOString(), target: targetName, task, branch, outcome, reason, pr, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd, run: runDir, worktree: removed ? undefined : worktree };
+    const record: Record<string, unknown> & { outcome: Outcome } = { at: new Date().toISOString(), target: targetName, task: task.title, taskId: task.id, branch, outcome, reason, pr, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd, run: runDir, worktree: removed ? undefined : worktree };
+    if (issue) {
+      try {
+        commentOnIssue(target.path, issue, outcomeComment({ outcome, reason, pr, branch }));
+      } catch (e) {
+        record.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+      }
+    }
     appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(record)}\n`);
     return record;
   };
@@ -60,7 +70,7 @@ export function run(targetName: string, target: Target, task: string, home = joi
   writeFileSync(join(runDir, "setup.log"), setup.output);
   if (!setup.ok) return finish("failed", "setup failed, see setup.log");
 
-  const prompt = promptFor(task, target.instructions);
+  const prompt = promptFor(task.body,target.instructions);
   writeFileSync(join(runDir, "prompt.md"), prompt);
 
   const agentOpts = {
@@ -105,7 +115,7 @@ export function run(targetName: string, target: Target, task: string, home = joi
     outcome = Number(git(worktree, ["rev-list", "--count", `${from}..HEAD`])) > 0 ? "committed" : "no-changes";
     if (outcome === "committed" && target.delivery !== "commit") {
       try {
-        pr = deliver({ delivery: target.delivery, repo: target.path, worktree, branch, base: target.base, task, body: prBody(parsed?.result?.summary ?? "", parsed?.result?.assumptions ?? [], gate.output) });
+        pr = deliver({ delivery: target.delivery, repo: target.path, worktree, branch, base: target.base, task: task.title, body: prBody(parsed?.result?.summary ?? "", parsed?.result?.assumptions ?? [], gate.output) + (issue ? `\nCloses #${issue}\n` : "") });
       } catch (e) {
         const err = e as { stderr?: string; message: string };
         return finish("failed", `delivery failed: ${(err.stderr || err.message).trim()}`, costUsd, parsed);

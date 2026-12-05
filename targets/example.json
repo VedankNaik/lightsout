@@ -1,6 +1,7 @@
 {
   "path": "D:/repos/some-repo",
   "base": "main",
+  "intake": "text",
   "delivery": "pr",
   "instructions": "Read CLAUDE.md first.",
   "setup": ["pnpm install"],
