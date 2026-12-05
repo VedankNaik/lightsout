@@ -1,10 +1,23 @@
-# A thin factory on Sandcastle, kept out of the repos it works on
+# Sandcastle covers most of a factory; the gaps are asking, gating and assuming
 
-lightsout began as a plan for a standalone autonomous ticket-to-delivery tool. Sandcastle (`@ai-hero/sandcastle`) already provides the sandbox, the Claude Code agent on a subscription token, the iteration loop with caps and a completion signal, branch-based delivery, and GitHub Issues intake. So lightsout is a thin script, `factory/main.ts`, on top of Sandcastle's sequential-reviewer pattern. It adds only what Sandcastle lacks: a Gate run by the harness, draft-PR Delivery and an Assumption log. Further gaps get built only when they hurt; the `ticket` Ask channel is the expected first one.
+The research question was what an unattended ticket-to-delivery "software factory" needs, and how much of it already exists. Sandcastle (`@ai-hero/sandcastle`) already provides:
+- the sandbox;
+- the Claude Code agent on a subscription token;
+- an iteration loop with caps and a completion signal;
+- branch-based delivery;
+- GitHub Issues intake.
 
-The factory runs from lightsout and points at a target repo by path (`createSandbox({ cwd })`). Prompts, the Dockerfile, secrets and logs all stay in lightsout. A target repo receives only what the factory delivers: branches, draft PRs, and comments or labels on its issues. The one local trace is an entry in the target's `.git/info/exclude`, which hides Sandcastle's worktrees and is never committed.
+So lightsout is not planned as a standalone tool. The gaps that are genuinely missing from Sandcastle and from the other tools surveyed (see `docs/research/`) are:
+- the `ticket` Ask channel: asking a human, pausing, and resuming on the reply;
+- a Gate the agent cannot touch;
+- an Assumption log;
+- draft-PR Delivery opened by the harness.
+
+Any future factory should be a thin layer adding those gaps on top of Sandcastle. It should run from its own repo and point at a Target by path (`createSandbox({ cwd })`), never adding files to the Target.
 
 ## Considered Options
 
 - **Standalone tool wrapping `claude -p`**: rejected, because it rebuilds what Sandcastle already does.
-- **`sandcastle init` inside each target repo** (Sandcastle's default): tried in bonkers on 2026-12-04 and reverted the same day. It mixes factory code, dependencies and labels into the projects the factory serves.
+- **`sandcastle init` inside each Target** (Sandcastle's default): rejected, because it mixes factory code, dependencies and labels into the projects the factory serves.
+
+A prototype of the thin layer was written and then removed; this repo is for research. It is in git history at commit `2cbfe16`.
