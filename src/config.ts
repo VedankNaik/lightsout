@@ -4,6 +4,7 @@ import { z } from "zod";
 const Target = z.object({
   path: z.string(),
   base: z.string().default("main"),
+  delivery: z.enum(["commit", "branch", "pr"]).default("commit"),
   instructions: z.string().default(""),
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),

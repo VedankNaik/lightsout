@@ -1,0 +1,32 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { git } from "./git.ts";
+import type { AgentResult } from "./result.ts";
+
+const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+
+export function prBody(summary: string, assumptions: AgentResult["assumptions"], gateOutput: string): string {
+  const rows = assumptions.map((a) => `| ${cell(a.point)} | ${cell(a.assumed)} | ${cell(a.why)} | ${a.risk} |`);
+  const table = rows.length ? ["| Point | Assumed | Why | Risk |", "| --- | --- | --- | --- |", ...rows].join("\n") : "None.";
+  // A longer fence than any in the output keeps the block closed.
+  const fence = "`".repeat(Math.max(3, ...(gateOutput.match(/`+/g) ?? []).map((m) => m.length + 1)));
+  return `${summary}\n\n## Assumptions\n\n${table}\n\n<details>\n<summary>Gate output</summary>\n\n${fence}\n${gateOutput.trim()}\n${fence}\n\n</details>\n`;
+}
+
+/** Push the branch (`branch`, `pr`) and open a draft PR (`pr`). Returns the PR URL, if any; throws on failure. */
+export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktree: string; branch: string; base: string; task: string; body: string }): string | undefined {
+  git(opts.worktree, ["push", "-u", "origin", opts.branch]);
+  if (opts.delivery !== "pr") return undefined;
+  const dir = mkdtempSync(join(tmpdir(), "lightsout-pr-"));
+  try {
+    const file = join(dir, "body.md");
+    writeFileSync(file, opts.body);
+    const title = opts.task.split(/\r?\n/)[0].trim();
+    const args = ["pr", "create", "--draft", "--base", opts.base, "--head", opts.branch, "--title", title, "--body-file", file];
+    return execFileSync("gh", args, { cwd: opts.repo, encoding: "utf8", stdio: "pipe" }).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

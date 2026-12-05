@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { runAgent } from "./agent.ts";
 import type { Target } from "./config.ts";
+import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
 import { parseResult } from "./result.ts";
@@ -50,8 +51,8 @@ export function run(targetName: string, target: Target, task: string, home = joi
 
   const from = baseRef(target.path, target.base);
   addWorktree(target.path, worktree, branch, from);
-  const finish = (outcome: Outcome, reason: string, costUsd = 0, parsed?: ReturnType<typeof parseResult>, removed = false) => {
-    const record = { at: new Date().toISOString(), target: targetName, task, branch, outcome, reason, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd, run: runDir, worktree: removed ? undefined : worktree };
+  const finish = (outcome: Outcome, reason: string, costUsd = 0, parsed?: ReturnType<typeof parseResult>, removed = false, pr?: string) => {
+    const record = { at: new Date().toISOString(), target: targetName, task, branch, outcome, reason, pr, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd, run: runDir, worktree: removed ? undefined : worktree };
     appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(record)}\n`);
     return record;
   };
@@ -78,6 +79,7 @@ export function run(targetName: string, target: Target, task: string, home = joi
   let costUsd = agent.costUsd;
   let reason = agent.reason;
   let removed = false;
+  let pr: string | undefined;
   const parsed = agent.ok ? parseResult(agent.text) : undefined;
   if (parsed?.result) writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(parsed.result.assumptions, null, 2));
   if (parsed?.reason) {
@@ -101,9 +103,17 @@ export function run(targetName: string, target: Target, task: string, home = joi
       git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${id}`]);
     }
     outcome = Number(git(worktree, ["rev-list", "--count", `${from}..HEAD`])) > 0 ? "committed" : "no-changes";
+    if (outcome === "committed" && target.delivery !== "commit") {
+      try {
+        pr = deliver({ delivery: target.delivery, repo: target.path, worktree, branch, base: target.base, task, body: prBody(parsed?.result?.summary ?? "", parsed?.result?.assumptions ?? [], gate.output) });
+      } catch (e) {
+        const err = e as { stderr?: string; message: string };
+        return finish("failed", `delivery failed: ${(err.stderr || err.message).trim()}`, costUsd, parsed);
+      }
+    }
     // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
     if (outcome === "committed") removed = removeWorktree(target.path, worktree);
   }
 
-  return finish(outcome, reason, costUsd, parsed, removed);
+  return finish(outcome, reason, costUsd, parsed, removed, pr);
 }
