@@ -42,7 +42,7 @@ function removeWorktree(repo: string, worktree: string): boolean {
   }
 }
 
-/** One Task from text to a local commit (ticket #1): worktree, one agent Run, commit, ledger line. */
+/** One Task end to end: intake, worktree, Setup, agent Run, Gate with repairs, Delivery, ledger line. */
 export function run(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout")) {
   const task = loadTask(target.intake, ref, target.path);
   const issue = issueOf(task);
@@ -70,7 +70,7 @@ export function run(targetName: string, target: Target, ref: string, home = join
   writeFileSync(join(runDir, "setup.log"), setup.output);
   if (!setup.ok) return finish("failed", "setup failed, see setup.log");
 
-  const prompt = promptFor(task.body,target.instructions);
+  const prompt = promptFor(task.body, target.instructions);
   writeFileSync(join(runDir, "prompt.md"), prompt);
 
   const agentOpts = {
