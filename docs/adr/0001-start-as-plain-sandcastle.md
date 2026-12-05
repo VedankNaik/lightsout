@@ -21,3 +21,5 @@ Any future factory should be a thin layer adding those gaps on top of Sandcastle
 - **`sandcastle init` inside each Target** (Sandcastle's default): rejected, because it mixes factory code, dependencies and labels into the projects the factory serves.
 
 A prototype of the thin layer was written and then removed; this repo is for research. It is in git history at commit `2cbfe16`.
+
+Superseded in part: ADR 0008 drops the sandbox, and ADR 0009 drops Sandcastle as the base. The gap analysis above still stands.

@@ -13,3 +13,5 @@ A Delivery can be marked ready only if both pass. No surveyed tool combines a se
 - **Sealed tests only**: rejected, because they cover the Task's intent but not the project's standards.
 - **Private check only**: rejected, because it covers standards but not whether the asked-for behaviour exists.
 - **An LLM judge decides "done"** (Mastra, Warp): rejected, because it can't be enforced.
+
+Amended by ADR 0008: with no sandbox, "outside the sandbox" means in lightsout's process, after the agent has exited.

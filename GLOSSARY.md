@@ -45,7 +45,7 @@ A repository lightsout works on. It receives Deliveries but never holds any of l
 _Avoid_: project, client repo, host repo
 
 **Intake**:
-Where a Task comes from: the command line, a markdown file, a GitHub issue or a Jira ticket.
+Where a Task comes from: the command line, a markdown file, a GitHub issue, an Azure Boards work item or a Jira ticket.
 _Avoid_: source, input, trigger
 
 **Gate**:
