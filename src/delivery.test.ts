@@ -12,3 +12,14 @@ test("prBody has summary, assumptions table and collapsed gate output", () => {
 test("prBody with no assumptions says so", () => {
   expect(prBody("s", [], "out")).toContain("None.");
 });
+
+import { azurePrUrl, isAzureRemote } from "./delivery.ts";
+
+test("isAzureRemote picks the host from the remote URL", () => {
+  for (const u of ["https://dev.azure.com/org/proj/_git/repo", "https://org@dev.azure.com/org/proj/_git/repo", "git@ssh.dev.azure.com:v3/org/proj/repo", "https://org.visualstudio.com/proj/_git/repo"]) expect(isAzureRemote(u)).toBe(true);
+  for (const u of ["https://github.com/a/b.git", "git@github.com:a/b.git", "https://example.com/dev.azure.com.git"]) expect(isAzureRemote(u)).toBe(false);
+});
+
+test("azurePrUrl builds the web URL from az output", () => {
+  expect(azurePrUrl(JSON.stringify({ pullRequestId: 12, repository: { webUrl: "https://dev.azure.com/o/p/_git/r" } }))).toBe("https://dev.azure.com/o/p/_git/r/pullrequest/12");
+});

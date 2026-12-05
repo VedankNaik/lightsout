@@ -1,8 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { git } from "./git.ts";
+import { az, withTempFile } from "./intake.ts";
 import type { AgentResult } from "./result.ts";
 
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
@@ -15,19 +13,29 @@ export function prBody(summary: string, assumptions: AgentResult["assumptions"],
   return `${summary}\n\n## Assumptions\n\n${table}\n\n<details>\n<summary>Gate output</summary>\n\n${fence}\n${gateOutput.trim()}\n${fence}\n\n</details>\n`;
 }
 
+/** Azure Repos remotes live on dev.azure.com or *.visualstudio.com; anything else is treated as GitHub. */
+export const isAzureRemote = (url: string): boolean => /(^|[@/.])(dev\.azure\.com|[^/@]+\.visualstudio\.com)[:/]/i.test(url);
+
+/** The PR web URL from the JSON of `az repos pr create`. */
+export const azurePrUrl = (json: string): string => {
+  const pr = JSON.parse(json) as { pullRequestId: number; repository: { webUrl: string } };
+  return `${pr.repository.webUrl}/pullrequest/${pr.pullRequestId}`;
+};
+
 /** Push the branch (`branch`, `pr`) and open a draft PR (`pr`). Returns the PR URL, if any; throws on failure. */
-export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktree: string; branch: string; base: string; task: string; body: string }): string | undefined {
+export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktree: string; branch: string; base: string; task: string; body: string; workItem?: string }): string | undefined {
   git(opts.worktree, ["push", "-u", "origin", opts.branch]);
   if (opts.delivery !== "pr") return undefined;
-  const dir = mkdtempSync(join(tmpdir(), "lightsout-pr-"));
-  try {
-    const file = join(dir, "body.md");
-    writeFileSync(file, opts.body);
-    // GitHub rejects titles over 256 characters.
-    const title = opts.task.split(/\r?\n/)[0].trim().slice(0, 256);
-    const args = ["pr", "create", "--draft", "--base", opts.base, "--head", opts.branch, "--title", title, "--body-file", file];
-    return execFileSync("gh", args, { cwd: opts.repo, encoding: "utf8", stdio: "pipe" }).trim();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // GitHub rejects titles over 256 characters.
+  const title = opts.task.split(/\r?\n/)[0].trim().slice(0, 256);
+  const azure = isAzureRemote(git(opts.worktree, ["remote", "get-url", "origin"]));
+  return withTempFile(opts.body, (file) => {
+    if (!azure) {
+      const args = ["pr", "create", "--draft", "--base", opts.base, "--head", opts.branch, "--title", title, "--body-file", file];
+      return execFileSync("gh", args, { cwd: opts.repo, encoding: "utf8", stdio: "pipe" }).trim();
+    }
+    const args = ["repos", "pr", "create", "--draft", "--source-branch", opts.branch, "--target-branch", opts.base, "--title", title, "--description", `@${file}`, "--output", "json"];
+    if (opts.workItem) args.push("--work-items", opts.workItem);
+    return azurePrUrl(az(args, opts.repo));
+  });
 }
