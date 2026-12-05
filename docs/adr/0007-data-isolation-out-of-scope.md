@@ -1,0 +1,3 @@
+# Per-Task data isolation is out of scope for now
+
+lightsout's design covers Targets whose tests use their own throwaway data. It does not give a Task its own copy of a real database. Neon's design shows the full version: a copy-on-write production branch per Task, checkpoints before migrations, and a schema diff in the PR. It's tied to a branching database and adds a lot of surface. Until a Target with a real database needs it, schema changes stay a human-reviewed risk, not something lightsout isolates. This is the recorded extension point if that changes (see `docs/research/2026-12-neon-software-factory.md`).

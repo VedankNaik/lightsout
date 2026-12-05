@@ -12,6 +12,10 @@ _Avoid_: job, ticket (the ticket is where a Task can come from, not the Task its
 One bounded attempt at a Task. A Task that pauses for an answer resumes in a new Run.
 _Avoid_: session, attempt, execution
 
+**Task state**:
+Where a Task stands: intake, plan, build, verify, ship, waiting, done or stopped. Each has exactly one meaning, and the current one is visible on the ticket.
+_Avoid_: status, phase, "in progress"
+
 **Assumption**:
 A decision lightsout made without asking a human, always recorded so a reviewer can check it.
 _Avoid_: guess, default
@@ -25,6 +29,10 @@ _Avoid_: triage, grooming
 **Intent check**:
 A judgement, made by a separate agent after exploring the code, of whether to ask about each open point or to assume.
 _Avoid_: uncertainty check, self-check
+
+**Plan gate**:
+A person's approval of the agent's plan before any code is written. Any reply other than approval goes back as new instructions.
+_Avoid_: design review, sign-off
 
 **Ask channel**:
 Where lightsout sends a question: `none` (assume and record), `notify` (ping the owner and wait; on timeout a low-risk question takes its recommended default as an Assumption and a high-risk one blocks the Task) or `ticket` (comment on the ticket, pause, resume on reply).
@@ -43,6 +51,10 @@ _Avoid_: source, input, trigger
 **Gate**:
 The checks lightsout runs itself, outside the agent's reach, to decide whether a Delivery may be marked ready. The agent saying "tests pass" never counts.
 _Avoid_: CI, checks, verification, review gate (in factory writing that means the human decision point)
+
+**Sealed tests**:
+Acceptance tests written from the Task alone, without seeing the code, and locked before the build so the agent can't change them. Part of the Gate.
+_Avoid_: wall, holdout tests, agent-written tests
 
 **Delivery**:
 How a finished Task leaves lightsout: a commit, a branch or a pull request.
