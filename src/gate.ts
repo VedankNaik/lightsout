@@ -1,0 +1,43 @@
+import { spawnSync } from "node:child_process";
+import type { AgentRun } from "./agent.ts";
+import { gitEnv } from "./git.ts";
+
+/** Runs shell commands in cwd, stopping at the first failure. */
+export function runCommands(cwd: string, commands: string[]): { ok: boolean; output: string } {
+  let output = "";
+  for (const command of commands) {
+    const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: gitEnv, maxBuffer: 64 * 1024 * 1024 });
+    output += `$ ${command}\n${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `${r.error.message}\n` : ""}`;
+    if (r.status !== 0) return { ok: false, output };
+  }
+  return { ok: true, output };
+}
+
+const repairPrompt = (output: string) => `lightsout ran the Gate after you finished and it failed. Fix the code so it passes, commit, and end with the same JSON result as before.
+
+${output.slice(-20_000)}`;
+
+/**
+ * Runs the Gate itself; the agent's claim that tests pass never counts. On failure, resumes the agent
+ * session with the failing output, up to `rounds` times. `repair` is the agent runner (runAgent in a Run).
+ */
+export function gateWithRepairs(o: {
+  cwd: string;
+  gate: string[];
+  rounds: number;
+  sessionId?: string;
+  repair: (prompt: string, sessionId: string) => AgentRun;
+}): { ok: boolean; output: string; costUsd: number; reason: string } {
+  let sessionId = o.sessionId;
+  let costUsd = 0;
+  let g = runCommands(o.cwd, o.gate);
+  for (let round = 1; !g.ok && round <= o.rounds; round++) {
+    if (!sessionId) return { ...g, costUsd, reason: "Gate failed and the agent has no session to resume" };
+    const a = o.repair(repairPrompt(g.output), sessionId);
+    costUsd += a.costUsd;
+    if (!a.ok) return { ...g, costUsd, reason: `repair round ${round}: ${a.reason}` };
+    sessionId = a.sessionId ?? sessionId;
+    g = runCommands(o.cwd, o.gate);
+  }
+  return { ...g, costUsd, reason: g.ok ? "" : "Gate still failing after the repair rounds" };
+}
