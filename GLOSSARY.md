@@ -42,7 +42,7 @@ _Avoid_: source, input, trigger
 
 **Gate**:
 The checks lightsout runs itself, outside the agent's reach, to decide whether a Delivery may be marked ready. The agent saying "tests pass" never counts.
-_Avoid_: CI, checks, verification
+_Avoid_: CI, checks, verification, review gate (in factory writing that means the human decision point)
 
 **Delivery**:
 How a finished Task leaves lightsout: a commit, a branch or a pull request.
