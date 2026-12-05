@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { issueOf, loadTask, outcomeComment } from "./intake.ts";
+import { issueOf, loadTask, statusComment } from "./intake.ts";
 
 test("text: the argument is the body, its first line the title", () => {
   const t = loadTask("text", "Add a button\nmore detail", ".");
@@ -26,12 +26,6 @@ test("github: rejects a ref that is not an issue number, without calling gh", ()
   expect(issueOf({ id: "text", title: "t", body: "", source: "text" })).toBeUndefined();
 });
 
-test("outcome comment: PR link, or the stop reason with the question", () => {
-  expect(outcomeComment({ outcome: "committed", reason: "", pr: "https://x/pr/1", branch: "b" })).toContain("https://x/pr/1");
-  expect(outcomeComment({ outcome: "stopped", reason: "agent asked: which db?", branch: "b" })).toBe("lightsout stopped: agent asked: which db?");
-  expect(outcomeComment({ outcome: "failed", reason: "gate failed", branch: "b" })).toContain("gate failed");
-});
-
 import { htmlToText, parseWorkItem, workItemOf } from "./intake.ts";
 
 test("htmlToText: tags, lists, entities", () => {
@@ -51,7 +45,9 @@ test("azure-boards: rejects a non-digit id without calling az", () => {
   expect(() => loadTask("azure-boards", "abc", ".")).toThrow("not a work item id");
 });
 
-test("outcome comment text per outcome", () => {
-  expect(outcomeComment({ outcome: "committed", reason: "", branch: "b1" })).toBe("lightsout committed the work on branch `b1`.");
-  expect(outcomeComment({ outcome: "no-changes", reason: "", branch: "b" })).toBe("lightsout finished without changing anything.");
+test("status comment: state, then the PR or the reason, ends with the marker", () => {
+  expect(statusComment("build")).toBe("lightsout: **build**\n\n<!-- lightsout -->");
+  expect(statusComment("done", { pr: "https://x/pr/1" })).toBe("lightsout: **done**\n\nhttps://x/pr/1\n\n<!-- lightsout -->");
+  expect(statusComment("stopped", { reason: "gate failed" })).toContain("gate failed");
 });
+

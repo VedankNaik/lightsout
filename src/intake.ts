@@ -82,17 +82,27 @@ export const issueOf = (task: Task): string | undefined => /^github:(\d+)$/.exec
 /** The work item id of an azure-boards Task, if it is one. */
 export const workItemOf = (task: Task): string | undefined => /^azure-boards:(\d+)$/.exec(task.source)?.[1];
 
-export function outcomeComment(r: { outcome: string; reason: string; pr?: string; branch: string }): string {
-  if (r.pr) return `lightsout opened a draft PR: ${r.pr}`;
-  if (r.outcome === "committed") return `lightsout committed the work on branch \`${r.branch}\`.`;
-  if (r.outcome === "no-changes") return "lightsout finished without changing anything.";
-  return `lightsout ${r.outcome}: ${r.reason}`; // the reason holds the question when the agent asked one
+export const STATUS_MARK = "<!-- lightsout -->";
+
+/** The one status comment on a ticket: the state, the PR link or the reason when there is one, then the marker. */
+export function statusComment(state: string, r: { pr?: string; reason?: string } = {}): string {
+  const extra = r.pr ? `\n\n${r.pr}` : r.reason ? `\n\n${r.reason}` : "";
+  return `lightsout: **${state}**${extra}\n\n${STATUS_MARK}`;
 }
 
-export function commentOnWorkItem(cwd: string, id: string, text: string): void {
-  withTempFile(text, (file) => az(["boards", "work-item", "update", "--id", id, "--discussion", `@${file}`], cwd));
-}
-
-export function commentOnIssue(cwd: string, issue: string, text: string): void {
-  execFileSync("gh", ["issue", "comment", issue, "--body", text], { cwd, encoding: "utf8", stdio: "pipe" });
+/**
+ * Create the status comment, or edit it when `id` is given. GitHub comments are edited in place (`gh` fills
+ * {owner}/{repo} from cwd); Azure Boards can't edit one, so each call adds a discussion comment. Returns the comment id, if any.
+ */
+export function postStatus(cwd: string, source: string, text: string, id?: string): string | undefined {
+  const issue = /^github:(\d+)$/.exec(source)?.[1];
+  const item = /^azure-boards:(\d+)$/.exec(source)?.[1];
+  if (item) {
+    withTempFile(text, (file) => az(["boards", "work-item", "update", "--id", item, "--discussion", `@${file}`], cwd));
+    return undefined;
+  }
+  if (!issue) return undefined;
+  const args = id ? ["-X", "PATCH", `repos/{owner}/{repo}/issues/comments/${id}`] : [`repos/{owner}/{repo}/issues/${issue}/comments`];
+  const out = execFileSync("gh", ["api", ...args, "-f", `body=${text}`], { cwd, encoding: "utf8", stdio: "pipe" });
+  return String((JSON.parse(out) as { id: number }).id);
 }
