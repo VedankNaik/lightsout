@@ -1,8 +1,9 @@
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+﻿import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { runAgent } from "./agent.ts";
 import type { Target } from "./config.ts";
+import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
 import { parseResult } from "./result.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
@@ -49,21 +50,32 @@ export function run(targetName: string, target: Target, task: string, home = joi
 
   const from = baseRef(target.path, target.base);
   addWorktree(target.path, worktree, branch, from);
+  const finish = (outcome: Outcome, reason: string, costUsd = 0, parsed?: ReturnType<typeof parseResult>, removed = false) => {
+    const record = { at: new Date().toISOString(), target: targetName, task, branch, outcome, reason, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd, run: runDir, worktree: removed ? undefined : worktree };
+    appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(record)}\n`);
+    return record;
+  };
+  const setup = runCommands(worktree, target.setup);
+  writeFileSync(join(runDir, "setup.log"), setup.output);
+  if (!setup.ok) return finish("failed", "setup failed, see setup.log");
+
   const prompt = promptFor(task, target.instructions);
   writeFileSync(join(runDir, "prompt.md"), prompt);
 
-  const agent = runAgent({
+  const agentOpts = {
     cwd: worktree,
     prompt,
     model: target.model,
     maxTurns: target.caps.maxTurns,
     maxBudgetUsd: target.caps.maxBudgetUsd,
     timeoutMs: target.caps.wallMinutes * 60_000,
-  });
+  };
+  const agent = runAgent(agentOpts);
   writeFileSync(join(runDir, "agent.json"), agent.stdout);
   writeFileSync(join(runDir, "agent.err"), agent.stderr);
 
   let outcome: Outcome = "failed";
+  let costUsd = agent.costUsd;
   let reason = agent.reason;
   let removed = false;
   const parsed = agent.ok ? parseResult(agent.text) : undefined;
@@ -73,6 +85,17 @@ export function run(targetName: string, target: Target, task: string, home = joi
     outcome = "stopped";
     reason = parsed.reason;
   } else if (agent.ok) {
+    // The Gate decides, not the agent's claim; a Gate that still fails after the repair rounds delivers nothing.
+    const gate = gateWithRepairs({
+      cwd: worktree,
+      gate: target.gate,
+      rounds: target.caps.repairRounds,
+      sessionId: agent.sessionId,
+      repair: (p, resume) => runAgent({ ...agentOpts, prompt: p, resume }),
+    });
+    costUsd += gate.costUsd;
+    writeFileSync(join(runDir, "gate.log"), gate.output);
+    if (!gate.ok) return finish("failed", gate.reason, costUsd, parsed);
     if (git(worktree, ["status", "--porcelain"])) {
       git(worktree, ["add", "-A"]);
       git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${id}`]);
@@ -82,7 +105,5 @@ export function run(targetName: string, target: Target, task: string, home = joi
     if (outcome === "committed") removed = removeWorktree(target.path, worktree);
   }
 
-  const record = { at: new Date().toISOString(), target: targetName, task, branch, outcome, reason, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd: agent.costUsd, run: runDir, worktree: removed ? undefined : worktree };
-  appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(record)}\n`);
-  return record;
+  return finish(outcome, reason, costUsd, parsed, removed);
 }
