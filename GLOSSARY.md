@@ -32,6 +32,10 @@ _Avoid_: BA channel, "you" channel
 
 ## Edges
 
+**Target**:
+A repository lightsout works on. It receives Deliveries but never holds any of lightsout's own files.
+_Avoid_: project, client repo, host repo
+
 **Intake**:
 Where a Task comes from: the command line, a markdown file, a GitHub issue or a Jira ticket.
 _Avoid_: source, input, trigger
