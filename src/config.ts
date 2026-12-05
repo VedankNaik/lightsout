@@ -5,12 +5,15 @@ const Target = z.object({
   path: z.string(),
   base: z.string().default("main"),
   instructions: z.string().default(""),
+  setup: z.array(z.string()).default([]),
+  gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),
   caps: z
     .object({
       maxTurns: z.number().int().positive().default(150),
       maxBudgetUsd: z.number().positive().default(15),
       wallMinutes: z.number().positive().default(120),
+      repairRounds: z.number().int().nonnegative().default(2),
     })
     .prefault({}),
 });

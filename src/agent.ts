@@ -20,8 +20,11 @@ export function runAgent(o: {
   maxTurns: number;
   maxBudgetUsd: number;
   timeoutMs: number;
+  /** Session to continue, for a repair round. */
+  resume?: string;
 }): AgentRun {
   const args = ["-p", "--output-format", "json", "--model", o.model];
+  if (o.resume) args.push("--resume", o.resume);
   args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
   // Nobody is there to answer prompts; lightsout, not the agent, pushes.
   args.push("--dangerously-skip-permissions", "--disallowedTools", "Bash(git push:*)");
