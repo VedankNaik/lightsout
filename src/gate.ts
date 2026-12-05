@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import type { AgentRun } from "./agent.ts";
+import { stripBoms } from "./bom.ts";
 import { gitEnv } from "./git.ts";
 
 /** Runs shell commands in cwd, stopping at the first failure. */
@@ -23,6 +24,8 @@ ${output.slice(-20_000)}`;
  */
 export function gateWithRepairs(o: {
   cwd: string;
+  /** Ref the Run started from; files changed since it are stripped of a leading BOM before each Gate. */
+  base: string;
   gate: string[];
   rounds: number;
   sessionId?: string;
@@ -30,6 +33,7 @@ export function gateWithRepairs(o: {
 }): { ok: boolean; output: string; costUsd: number; reason: string } {
   let sessionId = o.sessionId;
   let costUsd = 0;
+  stripBoms(o.cwd, o.base);
   let g = runCommands(o.cwd, o.gate);
   for (let round = 1; !g.ok && round <= o.rounds; round++) {
     if (!sessionId) return { ...g, costUsd, reason: "Gate failed and the agent has no session to resume" };
@@ -37,6 +41,7 @@ export function gateWithRepairs(o: {
     costUsd += a.costUsd;
     if (!a.ok) return { ...g, costUsd, reason: `repair round ${round}: ${a.reason}` };
     sessionId = a.sessionId ?? sessionId;
+    stripBoms(o.cwd, o.base);
     g = runCommands(o.cwd, o.gate);
   }
   return { ...g, costUsd, reason: g.ok ? "" : "Gate still failing after the repair rounds" };
