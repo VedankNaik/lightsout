@@ -34,11 +34,14 @@ if (command === "resume") {
   process.exit(record.outcome === "failed" ? 1 : 0);
 }
 if (command !== "run" || !targetName || words.length === 0) {
-  console.error('usage: pnpm lightsout run <target> "<task text>"\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout status [<target>]');
+  console.error('usage: pnpm lightsout run <target> "<task text>" [--no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout status [<target>]');
   process.exit(2);
 }
 
 const target = loadTarget(join(root, "targets", `${targetName}.json`));
-const record = advance(start(targetName, target, words.join(" ")), target);
+const task = words.filter((w) => w !== "--no-plan");
+const rec = start(targetName, target, task.join(" "));
+if (task.length < words.length) rec.noPlan = true;
+const record = advance(rec, target);
 console.log(JSON.stringify(record, null, 2));
 process.exit(record.outcome === "failed" ? 1 : 0);

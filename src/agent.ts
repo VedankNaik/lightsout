@@ -22,12 +22,14 @@ export function runAgent(o: {
   timeoutMs: number;
   /** Session to continue, for a repair round. */
   resume?: string;
+  /** Plan mode: the agent reads but changes nothing, and its last message is the plan. */
+  plan?: boolean;
 }): AgentRun {
   const args = ["-p", "--output-format", "json", "--model", o.model];
   if (o.resume) args.push("--resume", o.resume);
   args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
-  // Nobody is there to answer prompts; lightsout, not the agent, pushes.
-  args.push("--dangerously-skip-permissions", "--disallowedTools", "Bash(git push:*)");
+  // Nobody is there to answer prompts; lightsout, not the agent, pushes. Skipping permissions would defeat plan mode.
+  args.push(...(o.plan ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]), "--disallowedTools", "Bash(git push:*)");
   // shortcut: a timeout kills claude but not processes it started (dev servers), kill the tree when that bites.
   const r = spawnSync("claude", args, {
     cwd: o.cwd,

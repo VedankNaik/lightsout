@@ -87,6 +87,12 @@ export const STATUS_MARK = "<!-- lightsout -->";
 /** A question on the ticket as its own comment, ending with the marker. */
 export const questionComment = (q: string): string => `lightsout has a question:\n\n${q}\n\n${STATUS_MARK}`;
 
+/** A plan on the ticket as its own comment, ending with the marker. */
+export const planComment = (plan: string): string => `lightsout plan:\n\n${plan}\n\nReply "approve" to build it, or reply with changes to get a new plan.\n\n${STATUS_MARK}`;
+
+/** True when the reply is only an approval word, ignoring case, whitespace and punctuation. */
+export const isApproval = (reply: string): boolean => /^[\s\p{P}]*(approve|approved|lgtm|yes|go|ok)[\s\p{P}]*$/iu.test(reply);
+
 /** The comment bodies of a ticket in order, oldest first. Text and file Tasks have none. Azure bodies are HTML, turned to text unless marked. */
 export function fetchComments(cwd: string, source: string): string[] {
   const issue = /^github:(\d+)$/.exec(source)?.[1];

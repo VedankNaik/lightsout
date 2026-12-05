@@ -5,7 +5,7 @@ import { beforeAll, expect, test } from "vitest";
 import type { AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { git } from "./git.ts";
-import { repliesAfterQuestion } from "./intake.ts";
+import { isApproval, repliesAfterQuestion } from "./intake.ts";
 import { advance, findReply, resume, start, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
@@ -43,7 +43,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     },
     comments: () => [],
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
 }
 
@@ -118,6 +118,54 @@ test("resume: text Tasks have no ticket to read, so only --reply works", () => {
   s.deps.comments = () => [];
   expect(findReply(rec, s.target, undefined, s.deps)).toBeUndefined();
   expect(findReply(rec, s.target, "sqlite", s.deps)).toBe("sqlite");
+});
+
+test("isApproval: approval words alone, near misses don't count", () => {
+  for (const ok of ["approve", "Approved", " LGTM! ", "yes.", "go", "OK", "  Ok,\n"]) expect(isApproval(ok), ok).toBe(true);
+  for (const no of ["yes but use X", "no", "ok, but add tests", "go ahead and use sqlite", "approve it", "", "lgtm lgtm"]) expect(isApproval(no), no).toBe(false);
+});
+
+test("plan gate: plan, a reply re-plans, approval builds and reaches done", () => {
+  const s = setup({ agentText: result() });
+  s.target.planGate = true;
+  const seen: { prompt: string; resume?: string; plan?: boolean }[] = [];
+  s.deps.agent = (opts) => {
+    seen.push({ prompt: opts.prompt, resume: opts.resume, plan: opts.plan });
+    if (!opts.plan) {
+      writeFileSync(join(opts.cwd, "a.txt"), "a");
+      git(opts.cwd, ["add", "-A"]);
+      git(opts.cwd, ["commit", "-q", "-m", "work"]);
+      return agentRun(result());
+    }
+    return agentRun(seen.length === 1 ? "plan one" : "plan two");
+  };
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.source = "github:5";
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("waiting");
+  expect(rec.waitingFor).toEqual({ kind: "plan", text: "plan one" });
+  expect(s.posts.at(-1)!.text).toContain("lightsout plan:\n\nplan one");
+  expect(s.posts.at(-1)!.text).toContain("<!-- lightsout -->");
+
+  expect(advance(resume(rec, s.target, "yes but use sqlite", s.home, s.deps), s.target, s.home, s.deps).outcome).toBe("waiting");
+  expect(seen[1]).toMatchObject({ resume: "s1", plan: true });
+  expect(seen[1].prompt).toContain("yes but use sqlite");
+  expect(rec.waitingFor?.text).toBe("plan two");
+
+  const out = advance(resume(rec, s.target, "LGTM", s.home, s.deps), s.target, s.home, s.deps);
+  expect(out.outcome).toBe("committed");
+  expect(seen[2]).toMatchObject({ resume: "s1", plan: undefined });
+  expect(seen[2].prompt).toContain("The plan is approved. Implement it.");
+  expect(seen[2].prompt).toContain("Your last message must be only this JSON object");
+  expect(loadTaskRecord("t", rec.runId, s.home).history.map((h) => h.state)).toEqual(["intake", "plan", "waiting", "plan", "waiting", "build", "verify", "ship", "done"]);
+});
+
+test("plan gate: --no-plan on the Task skips the plan", () => {
+  const s = setup({ agentText: result() });
+  s.target.planGate = true;
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.noPlan = true;
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  expect(rec.history.map((h) => h.state)).not.toContain("plan");
 });
 
 test("advance: a failing Gate stops the Task", () => {
