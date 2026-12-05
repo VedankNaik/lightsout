@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { z } from "zod";
 
 export type Task = { id: string; title: string; body: string; source: string };
@@ -15,7 +16,22 @@ const WorkItem = z.object({
   }),
 });
 
-/** Run `az`. shortcut: on Windows az is a .cmd needing a shell, so args are double-quoted with `"`->`'` and newlines flattened; upgrade if that mangles text. */
+/** Hand text to fn as a temp file outside the Target and worktree, deleted afterwards. */
+export function withTempFile<T>(text: string, fn: (file: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "lightsout-"));
+  try {
+    const file = join(dir, "text.md");
+    writeFileSync(file, text);
+    return fn(file);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Run `az`. On Windows az is a .cmd that needs a shell, so args are double-quoted with `"`->`'` and newlines
+ * flattened. Long text (PR descriptions, comments) must go through `@file` (withTempFile) so it arrives intact.
+ */
 export function az(args: string[], cwd: string): string {
   const win = process.platform === "win32";
   const a = win ? args.map((s) => `"${s.replace(/"/g, "'").replace(/\r?\n/g, " ")}"`) : args;
@@ -74,7 +90,7 @@ export function outcomeComment(r: { outcome: string; reason: string; pr?: string
 }
 
 export function commentOnWorkItem(cwd: string, id: string, text: string): void {
-  az(["boards", "work-item", "update", "--id", id, "--discussion", text], cwd);
+  withTempFile(text, (file) => az(["boards", "work-item", "update", "--id", id, "--discussion", `@${file}`], cwd));
 }
 
 export function commentOnIssue(cwd: string, issue: string, text: string): void {

@@ -1,9 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { git } from "./git.ts";
-import { az } from "./intake.ts";
+import { az, withTempFile } from "./intake.ts";
 import type { AgentResult } from "./result.ts";
 
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
@@ -31,18 +28,14 @@ export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktre
   if (opts.delivery !== "pr") return undefined;
   // GitHub rejects titles over 256 characters.
   const title = opts.task.split(/\r?\n/)[0].trim().slice(0, 256);
-  if (isAzureRemote(git(opts.worktree, ["remote", "get-url", "origin"]))) {
-    const args = ["repos", "pr", "create", "--draft", "--source-branch", opts.branch, "--target-branch", opts.base, "--title", title, "--description", opts.body, "--output", "json"];
+  const azure = isAzureRemote(git(opts.worktree, ["remote", "get-url", "origin"]));
+  return withTempFile(opts.body, (file) => {
+    if (!azure) {
+      const args = ["pr", "create", "--draft", "--base", opts.base, "--head", opts.branch, "--title", title, "--body-file", file];
+      return execFileSync("gh", args, { cwd: opts.repo, encoding: "utf8", stdio: "pipe" }).trim();
+    }
+    const args = ["repos", "pr", "create", "--draft", "--source-branch", opts.branch, "--target-branch", opts.base, "--title", title, "--description", `@${file}`, "--output", "json"];
     if (opts.workItem) args.push("--work-items", opts.workItem);
     return azurePrUrl(az(args, opts.repo));
-  }
-  const dir = mkdtempSync(join(tmpdir(), "lightsout-pr-"));
-  try {
-    const file = join(dir, "body.md");
-    writeFileSync(file, opts.body);
-    const args = ["pr", "create", "--draft", "--base", opts.base, "--head", opts.branch, "--title", title, "--body-file", file];
-    return execFileSync("gh", args, { cwd: opts.repo, encoding: "utf8", stdio: "pipe" }).trim();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 }
