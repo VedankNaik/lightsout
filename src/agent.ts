@@ -6,6 +6,8 @@ export type AgentRun = {
   reason: string;
   costUsd: number;
   sessionId?: string;
+  /** The agent's last message. */
+  text?: string;
   stdout: string;
   stderr: string;
 };
@@ -43,5 +45,5 @@ export function runAgent(o: {
   }
   const costUsd = json.total_cost_usd ?? 0;
   if (json.is_error !== false) return { ...base, costUsd, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
-  return { ...base, costUsd, sessionId: json.session_id, ok: true, reason: "" };
+  return { ...base, costUsd, sessionId: json.session_id, text: json.result, ok: true, reason: "" };
 }

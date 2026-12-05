@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { runAgent } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { git } from "./git.ts";
+import { parseResult } from "./result.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
-export type Outcome = "committed" | "no-changes" | "failed";
+export type Outcome = "committed" | "no-changes" | "failed" | "stopped";
 
 export function slugOf(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
@@ -22,7 +23,9 @@ ${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}
 
 - Work only in this repository.
 - Commit your work in small commits with clear messages. Never push.
-- End with a short summary of what you did.
+- Your last message must be only this JSON object, nothing else:
+  {"summary": "what you did", "assumptions": [{"point": "the open point", "assumed": "what you assumed", "why": "why", "risk": "low" | "high"}], "question": "only if you cannot go on"}
+  List every decision you took on an open point as an assumption (use [] if none). Set "question" only if you cannot continue; the Run then stops. Without a valid JSON result the Run stops.
 `;
 
 // git worktree remove fails on Windows inside pnpm's node_modules ("Directory not empty"), so Node deletes it.
@@ -61,8 +64,15 @@ export function run(targetName: string, target: Target, task: string, home = joi
   writeFileSync(join(runDir, "agent.err"), agent.stderr);
 
   let outcome: Outcome = "failed";
+  let reason = agent.reason;
   let removed = false;
-  if (agent.ok) {
+  const parsed = agent.ok ? parseResult(agent.text) : undefined;
+  if (parsed?.result) writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(parsed.result.assumptions, null, 2));
+  if (parsed?.reason) {
+    // No valid result or a question: stop and keep the worktree, nothing is committed for the agent.
+    outcome = "stopped";
+    reason = parsed.reason;
+  } else if (agent.ok) {
     if (git(worktree, ["status", "--porcelain"])) {
       git(worktree, ["add", "-A"]);
       git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${id}`]);
@@ -72,7 +82,7 @@ export function run(targetName: string, target: Target, task: string, home = joi
     if (outcome === "committed") removed = removeWorktree(target.path, worktree);
   }
 
-  const record = { at: new Date().toISOString(), target: targetName, task, branch, outcome, reason: agent.reason, costUsd: agent.costUsd, run: runDir, worktree: removed ? undefined : worktree };
+  const record = { at: new Date().toISOString(), target: targetName, task, branch, outcome, reason, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd: agent.costUsd, run: runDir, worktree: removed ? undefined : worktree };
   appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(record)}\n`);
   return record;
 }
