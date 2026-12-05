@@ -8,7 +8,7 @@ import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
 import { fetchComments, isApproval, issueOf, loadTask, planComment, postStatus, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { parseResult } from "./result.ts";
-import { saveTask, type State, type TaskRecord } from "./task.ts";
+import { listTasks, saveTask, type State, type TaskRecord } from "./task.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
 export type Outcome = "committed" | "no-changes" | "failed" | "stopped" | "waiting";
@@ -94,6 +94,23 @@ export function resume(rec: TaskRecord, target: Target, reply: string, home = jo
   else if (isApproval(reply)) setState(rec, "build", o, { waitingFor: undefined, reply: "The plan is approved. Implement it." });
   else setState(rec, "plan", o, { waitingFor: undefined, reply: `New instructions for the plan:\n\n${reply}\n\nReply with the revised plan, changing nothing.` });
   return rec;
+}
+
+/** One watch round: resume every waiting Task of the target that has a reply, one at a time. A Task that errors is skipped, never fatal. Returns the round's line. */
+export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date()): string {
+  const waiting = listTasks(targetName, home).filter((r) => r.state === "waiting");
+  const resumed: string[] = [];
+  for (const rec of waiting) {
+    try {
+      const text = findReply(rec, target, undefined, deps);
+      if (!text) continue;
+      advance(resume(rec, target, text, home, deps), target, home, deps);
+      resumed.push(rec.runId);
+    } catch (e) {
+      console.error(`${rec.runId}: ${(e as Error).message}`);
+    }
+  }
+  return `[${now.toTimeString().slice(0, 8)}] waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}`;
 }
 
 /** Continue a saved record from its current state until `done` or `stopped`, saving after every change. Writes the ledger line at the end. */

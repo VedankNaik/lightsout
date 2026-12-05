@@ -6,7 +6,7 @@ import type { AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { git } from "./git.ts";
 import { isApproval, repliesAfterQuestion } from "./intake.ts";
-import { advance, findReply, resume, start, type Deps } from "./run.ts";
+import { advance, findReply, resume, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
 beforeAll(() => {
@@ -118,6 +118,23 @@ test("resume: text Tasks have no ticket to read, so only --reply works", () => {
   s.deps.comments = () => [];
   expect(findReply(rec, s.target, undefined, s.deps)).toBeUndefined();
   expect(findReply(rec, s.target, "sqlite", s.deps)).toBe("sqlite");
+});
+
+test("watch: a round resumes the waiting Task with a reply, leaves the other, and prints one line", async () => {
+  const s = setup({ agentText: result({ question: "which db?" }) });
+  const a = start("t", s.target, "Add a thing", s.home, s.deps);
+  a.task.source = "github:1";
+  advance(a, s.target, s.home, s.deps);
+  await new Promise((r) => setTimeout(r, 1100)); // run ids have one-second resolution
+  const b = start("t", s.target, "Add another", s.home, s.deps);
+  b.task.source = "github:2";
+  advance(b, s.target, s.home, s.deps);
+  s.deps.comments = (_cwd, source) => (source === "github:1" ? ["q <!-- lightsout -->", "use sqlite"] : ["q <!-- lightsout -->"]);
+  s.deps.agent = () => agentRun(result());
+  const line = watchRound("t", s.target, s.home, s.deps, new Date(2026, 11, 5, 9, 8, 7));
+  expect(line).toBe(`[09:08:07] waiting 2, resumed ${a.runId}`);
+  expect(loadTaskRecord("t", a.runId, s.home).state).toBe("done");
+  expect(loadTaskRecord("t", b.runId, s.home).state).toBe("waiting");
 });
 
 test("isApproval: approval words alone, near misses don't count", () => {
