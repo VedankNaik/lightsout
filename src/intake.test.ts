@@ -31,3 +31,27 @@ test("outcome comment: PR link, or the stop reason with the question", () => {
   expect(outcomeComment({ outcome: "stopped", reason: "agent asked: which db?", branch: "b" })).toBe("lightsout stopped: agent asked: which db?");
   expect(outcomeComment({ outcome: "failed", reason: "gate failed", branch: "b" })).toContain("gate failed");
 });
+
+import { htmlToText, parseWorkItem, workItemOf } from "./intake.ts";
+
+test("htmlToText: tags, lists, entities", () => {
+  expect(htmlToText("<div>Add &amp; fix<br>now</div><ul><li>a</li><li>b&nbsp;c</li></ul>")).toBe("Add & fix\nnow\n- a\n- b c");
+});
+
+test("parseWorkItem: title, description plus acceptance criteria, source", () => {
+  const json = JSON.stringify({ id: 7, fields: { "System.Title": "Login", "System.Description": "<p>Do it</p>", "Microsoft.VSTS.Common.AcceptanceCriteria": "<ul><li>works</li></ul>" } });
+  const t = parseWorkItem(json, "7");
+  expect(t).toMatchObject({ title: "Login", source: "azure-boards:7" });
+  expect(t.body).toBe("# Login\n\nDo it\n\n- works");
+  expect(workItemOf(t)).toBe("7");
+  expect(parseWorkItem(JSON.stringify({ fields: { "System.Title": "T" } }), "8").body).toBe("# T");
+});
+
+test("azure-boards: rejects a non-digit id without calling az", () => {
+  expect(() => loadTask("azure-boards", "abc", ".")).toThrow("not a work item id");
+});
+
+test("outcome comment text per outcome", () => {
+  expect(outcomeComment({ outcome: "committed", reason: "", branch: "b1" })).toBe("lightsout committed the work on branch `b1`.");
+  expect(outcomeComment({ outcome: "no-changes", reason: "", branch: "b" })).toBe("lightsout finished without changing anything.");
+});

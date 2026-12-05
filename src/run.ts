@@ -6,7 +6,7 @@ import type { Target } from "./config.ts";
 import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
-import { commentOnIssue, issueOf, loadTask, outcomeComment } from "./intake.ts";
+import { commentOnIssue, commentOnWorkItem, issueOf, loadTask, outcomeComment, workItemOf } from "./intake.ts";
 import { parseResult } from "./result.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
@@ -46,6 +46,7 @@ function removeWorktree(repo: string, worktree: string): boolean {
 export function run(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout")) {
   const task = loadTask(target.intake, ref, target.path);
   const issue = issueOf(task);
+  const workItem = workItemOf(task);
   const id = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
   const branch = `lightsout/${id}-${slugOf(task.title)}`;
   const runDir = join(home, "runs", targetName, id);
@@ -56,9 +57,11 @@ export function run(targetName: string, target: Target, ref: string, home = join
   addWorktree(target.path, worktree, branch, from);
   const finish = (outcome: Outcome, reason: string, costUsd = 0, parsed?: ReturnType<typeof parseResult>, removed = false, pr?: string) => {
     const record: Record<string, unknown> & { outcome: Outcome } = { at: new Date().toISOString(), target: targetName, task: task.title, taskId: task.id, branch, outcome, reason, pr, summary: parsed?.result?.summary, assumptions: parsed?.result?.assumptions, costUsd, run: runDir, worktree: removed ? undefined : worktree };
-    if (issue) {
+    if (issue || workItem) {
       try {
-        commentOnIssue(target.path, issue, outcomeComment({ outcome, reason, pr, branch }));
+        const text = outcomeComment({ outcome, reason, pr, branch });
+        if (issue) commentOnIssue(target.path, issue, text);
+        else commentOnWorkItem(target.path, workItem!, text);
       } catch (e) {
         record.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
       }
@@ -115,7 +118,7 @@ export function run(targetName: string, target: Target, ref: string, home = join
     outcome = Number(git(worktree, ["rev-list", "--count", `${from}..HEAD`])) > 0 ? "committed" : "no-changes";
     if (outcome === "committed" && target.delivery !== "commit") {
       try {
-        pr = deliver({ delivery: target.delivery, repo: target.path, worktree, branch, base: target.base, task: task.title, body: prBody(parsed?.result?.summary ?? "", parsed?.result?.assumptions ?? [], gate.output) + (issue ? `\nCloses #${issue}\n` : "") });
+        pr = deliver({ delivery: target.delivery, repo: target.path, worktree, branch, base: target.base, task: task.title, workItem, body: prBody(parsed?.result?.summary ?? "", parsed?.result?.assumptions ?? [], gate.output) + (issue ? `\nCloses #${issue}\n` : "") });
       } catch (e) {
         const err = e as { stderr?: string; message: string };
         return finish("failed", `delivery failed: ${(err.stderr || err.message).trim()}`, costUsd, parsed);
