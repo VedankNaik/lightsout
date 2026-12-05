@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTarget } from "./config.ts";
-import { advance, findReply, resume, start } from "./run.ts";
+import { advance, findReply, resume, start, watchRound } from "./run.ts";
 import { loadTaskRecord, statusLines } from "./task.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,8 +33,31 @@ if (command === "resume") {
   console.log(JSON.stringify(record, null, 2));
   process.exit(record.outcome === "failed" ? 1 : 0);
 }
+if (command === "watch") {
+  const i = words.indexOf("--every");
+  const every = i >= 0 ? Number(words[i + 1]) : 5;
+  if (!targetName || !(every > 0)) {
+    console.error("usage: pnpm lightsout watch <target> [--every <minutes>]");
+    process.exit(2);
+  }
+  const target = loadTarget(join(root, "targets", `${targetName}.json`));
+  // Ctrl+C quits at once while sleeping; mid-round it lets the current resume finish first.
+  let stopped = false;
+  let inRound = false;
+  process.on("SIGINT", () => {
+    if (!inRound) process.exit(0);
+    stopped = true;
+  });
+  while (!stopped) {
+    inRound = true;
+    console.log(watchRound(targetName, target));
+    inRound = false;
+    if (!stopped) await new Promise((r) => setTimeout(r, every * 60_000));
+  }
+  process.exit(0);
+}
 if (command !== "run" || !targetName || words.length === 0) {
-  console.error('usage: pnpm lightsout run <target> "<task text>" [--no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout status [<target>]');
+  console.error('usage: pnpm lightsout run <target> "<task text>" [--no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout watch <target> [--every <minutes>]\n       pnpm lightsout status [<target>]');
   process.exit(2);
 }
 
