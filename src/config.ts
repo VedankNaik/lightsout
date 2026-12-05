@@ -1,0 +1,23 @@
+import { readFileSync } from "node:fs";
+import { z } from "zod";
+
+const Target = z.object({
+  path: z.string(),
+  base: z.string().default("main"),
+  instructions: z.string().default(""),
+  model: z.string().default("claude-sonnet-5-5"),
+  caps: z
+    .object({
+      maxTurns: z.number().int().positive().default(150),
+      maxBudgetUsd: z.number().positive().default(15),
+      wallMinutes: z.number().positive().default(120),
+    })
+    .prefault({}),
+});
+export type Target = z.infer<typeof Target>;
+
+export function loadTarget(file: string): Target {
+  const parsed = Target.safeParse(JSON.parse(readFileSync(file, "utf8")));
+  if (!parsed.success) throw new Error(`${file}:\n${z.prettifyError(parsed.error)}`);
+  return parsed.data;
+}

@@ -1,0 +1,7 @@
+{
+  "path": "D:/repos/some-repo",
+  "base": "main",
+  "instructions": "Read CLAUDE.md first.",
+  "model": "claude-sonnet-5-5",
+  "caps": { "maxTurns": 150, "maxBudgetUsd": 15, "wallMinutes": 120 }
+}

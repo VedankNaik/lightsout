@@ -1,0 +1,78 @@
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { runAgent } from "./agent.ts";
+import type { Target } from "./config.ts";
+import { git } from "./git.ts";
+import { addWorktree, baseRef } from "./worktree.ts";
+
+export type Outcome = "committed" | "no-changes" | "failed";
+
+export function slugOf(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+}
+
+const promptFor = (task: string, instructions: string) => `You are working unattended on one Task in this repository. Nobody will answer questions: decide open points yourself and mention each decision in your final message.
+
+## Task
+
+${task}
+${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}
+## Rules
+
+- Work only in this repository.
+- Commit your work in small commits with clear messages. Never push.
+- End with a short summary of what you did.
+`;
+
+// git worktree remove fails on Windows inside pnpm's node_modules ("Directory not empty"), so Node deletes it.
+function removeWorktree(repo: string, worktree: string): boolean {
+  try {
+    rmSync(worktree, { recursive: true, force: true, maxRetries: 3 });
+    git(repo, ["worktree", "prune"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** One Task from text to a local commit (ticket #1): worktree, one agent Run, commit, ledger line. */
+export function run(targetName: string, target: Target, task: string, home = join(homedir(), ".lightsout")) {
+  const id = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+  const branch = `lightsout/${id}-${slugOf(task)}`;
+  const runDir = join(home, "runs", targetName, id);
+  const worktree = join(home, "worktrees", targetName, id);
+  mkdirSync(runDir, { recursive: true });
+
+  const from = baseRef(target.path, target.base);
+  addWorktree(target.path, worktree, branch, from);
+  const prompt = promptFor(task, target.instructions);
+  writeFileSync(join(runDir, "prompt.md"), prompt);
+
+  const agent = runAgent({
+    cwd: worktree,
+    prompt,
+    model: target.model,
+    maxTurns: target.caps.maxTurns,
+    maxBudgetUsd: target.caps.maxBudgetUsd,
+    timeoutMs: target.caps.wallMinutes * 60_000,
+  });
+  writeFileSync(join(runDir, "agent.json"), agent.stdout);
+  writeFileSync(join(runDir, "agent.err"), agent.stderr);
+
+  let outcome: Outcome = "failed";
+  let removed = false;
+  if (agent.ok) {
+    if (git(worktree, ["status", "--porcelain"])) {
+      git(worktree, ["add", "-A"]);
+      git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${id}`]);
+    }
+    outcome = Number(git(worktree, ["rev-list", "--count", `${from}..HEAD`])) > 0 ? "committed" : "no-changes";
+    // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
+    if (outcome === "committed") removed = removeWorktree(target.path, worktree);
+  }
+
+  const record = { at: new Date().toISOString(), target: targetName, task, branch, outcome, reason: agent.reason, costUsd: agent.costUsd, run: runDir, worktree: removed ? undefined : worktree };
+  appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(record)}\n`);
+  return record;
+}

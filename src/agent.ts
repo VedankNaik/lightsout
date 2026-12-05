@@ -1,0 +1,47 @@
+import { spawnSync } from "node:child_process";
+import { gitEnv } from "./git.ts";
+
+export type AgentRun = {
+  ok: boolean;
+  reason: string;
+  costUsd: number;
+  sessionId?: string;
+  stdout: string;
+  stderr: string;
+};
+
+/** One headless Claude Code Run in cwd. The only place lightsout starts an agent. */
+export function runAgent(o: {
+  cwd: string;
+  prompt: string;
+  model: string;
+  maxTurns: number;
+  maxBudgetUsd: number;
+  timeoutMs: number;
+}): AgentRun {
+  const args = ["-p", "--output-format", "json", "--model", o.model];
+  args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
+  // Nobody is there to answer prompts; lightsout, not the agent, pushes.
+  args.push("--dangerously-skip-permissions", "--disallowedTools", "Bash(git push:*)");
+  // shortcut: a timeout kills claude but not processes it started (dev servers), kill the tree when that bites.
+  const r = spawnSync("claude", args, {
+    cwd: o.cwd,
+    input: o.prompt,
+    encoding: "utf8",
+    timeout: o.timeoutMs,
+    maxBuffer: 64 * 1024 * 1024,
+    // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
+    env: { ...gitEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
+  });
+  const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
+  if (r.error) return { ...base, ok: false, reason: r.error.message };
+  let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string };
+  try {
+    json = JSON.parse(r.stdout);
+  } catch {
+    return { ...base, ok: false, reason: `exit ${r.status}, no JSON result` };
+  }
+  const costUsd = json.total_cost_usd ?? 0;
+  if (json.is_error !== false) return { ...base, costUsd, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
+  return { ...base, costUsd, sessionId: json.session_id, ok: true, reason: "" };
+}
