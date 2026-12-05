@@ -23,7 +23,8 @@ export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktre
   try {
     const file = join(dir, "body.md");
     writeFileSync(file, opts.body);
-    const title = opts.task.split(/\r?\n/)[0].trim();
+    // GitHub rejects titles over 256 characters.
+    const title = opts.task.split(/\r?\n/)[0].trim().slice(0, 256);
     const args = ["pr", "create", "--draft", "--base", opts.base, "--head", opts.branch, "--title", title, "--body-file", file];
     return execFileSync("gh", args, { cwd: opts.repo, encoding: "utf8", stdio: "pipe" }).trim();
   } finally {
