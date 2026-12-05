@@ -6,7 +6,7 @@ import type { Target } from "./config.ts";
 import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
-import { fetchComments, issueOf, loadTask, postStatus, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
+import { fetchComments, isApproval, issueOf, loadTask, planComment, postStatus, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { parseResult } from "./result.ts";
 import { saveTask, type State, type TaskRecord } from "./task.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
@@ -17,12 +17,12 @@ export function slugOf(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
 }
 
-const promptFor = (task: string, instructions: string) => `You are working unattended on one Task in this repository. Nobody will answer questions: decide open points yourself and mention each decision in your final message.
+const promptFor = (task: string, instructions: string, contract = true) => `You are working unattended on one Task in this repository. Nobody will answer questions: decide open points yourself and mention each decision in your final message.
 
 ## Task
 
 ${task}
-${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}${CONTRACT}`;
+${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}${contract ? CONTRACT : ""}`;
 
 const CONTRACT = `
 ## Rules
@@ -82,14 +82,17 @@ export function start(targetName: string, target: Target, ref: string, home = jo
 
 /** The reply to a waiting question: `reply`, else the unmarked ticket comments after the question. Undefined while there is none. */
 export function findReply(rec: TaskRecord, target: Target, reply?: string, deps = realDeps): string | undefined {
-  if (rec.state !== "waiting" || rec.waitingFor?.kind !== "question") throw new Error(`Task ${rec.runId} is not waiting for an answer to a question (${rec.state})`);
+  if (rec.state !== "waiting" || !rec.waitingFor) throw new Error(`Task ${rec.runId} is not waiting for a reply (${rec.state})`);
   const text = reply ?? repliesAfterQuestion(deps.comments(target.path, rec.task.source)).join("\n\n");
   return text.trim() || undefined;
 }
 
 /** Hand a reply to a waiting Task: the next `advance` resumes its agent session with it. */
 export function resume(rec: TaskRecord, target: Target, reply: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
-  setState(rec, "build", { home, target, deps }, { waitingFor: undefined, reply: quoteReply(reply) });
+  const o = { home, target, deps };
+  if (rec.waitingFor?.kind !== "plan") setState(rec, "build", o, { waitingFor: undefined, reply: quoteReply(reply) });
+  else if (isApproval(reply)) setState(rec, "build", o, { waitingFor: undefined, reply: "The plan is approved. Implement it." });
+  else setState(rec, "plan", o, { waitingFor: undefined, reply: `New instructions for the plan:\n\n${reply}\n\nReply with the revised plan, changing nothing.` });
   return rec;
 }
 
@@ -109,8 +112,29 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     if (rec.state === "intake") {
       const setup = runCommands(worktree, target.setup);
       writeFileSync(join(runDir, "setup.log"), setup.output);
-      if (setup.ok) setState(rec, "build", o);
+      if (setup.ok) setState(rec, target.planGate && !rec.noPlan ? "plan" : "build", o);
       else outcome = stop("setup failed, see setup.log");
+    } else if (rec.state === "plan") {
+      // Plan mode changes nothing; the agent's last message is the plan (a reply resumes the session for a new one).
+      const resume = rec.reply ? rec.sessionId : undefined;
+      agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, target.instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
+      writeFileSync(join(runDir, "plan-prompt.md"), agentOpts.prompt);
+      const agent = deps.agent({ ...agentOpts, resume, plan: true });
+      rec.reply = undefined;
+      writeFileSync(join(runDir, "plan.json"), agent.stdout);
+      rec.costUsd += agent.costUsd;
+      rec.sessionId = agent.sessionId;
+      if (!agent.ok) { outcome = stop(agent.reason); continue; }
+      const plan = agent.text?.trim();
+      if (!plan) { outcome = stop("plan run returned no plan", "stopped"); continue; }
+      setState(rec, "waiting", o, { waitingFor: { kind: "plan", text: plan } });
+      try {
+        deps.post(target.path, rec.task.source, planComment(plan));
+      } catch (e) {
+        rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+        saveTask(rec, home);
+      }
+      outcome = "waiting";
     } else if (rec.state === "build") {
       const resume = rec.reply ? rec.sessionId : undefined;
       agentOpts.prompt = rec.reply && resume ? `${rec.reply}\n${CONTRACT}` : promptFor(rec.task.body, target.instructions);

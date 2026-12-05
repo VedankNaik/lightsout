@@ -20,6 +20,8 @@ const TaskRecord = z.object({
   waitingFor: z.object({ kind: z.enum(["question", "plan"]), text: z.string() }).optional(),
   /** A reply to hand the resumed agent session on the next build. */
   reply: z.string().optional(),
+  /** `run --no-plan`: skip the plan gate for this Task. */
+  noPlan: z.boolean().optional(),
   costUsd: z.number(),
   pr: z.string().optional(),
   reason: z.string().optional(),
