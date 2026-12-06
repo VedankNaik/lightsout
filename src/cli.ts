@@ -38,7 +38,7 @@ if (command === "watch") {
   const i = words.indexOf("--every");
   const every = i >= 0 ? Number(words[i + 1]) : 5;
   if (!targetName || !(every > 0)) {
-    console.error("usage: pnpm lightsout watch <target> [--every <minutes>]");
+    console.error("usage: pnpm lightsout watch <target> [--every <minutes>] [--until-idle]");
     process.exit(2);
   }
   const target = loadTarget(join(root, "targets", `${targetName}.json`));
@@ -51,15 +51,17 @@ if (command === "watch") {
   });
   while (!stopped) {
     inRound = true;
-    console.log(watchRound(targetName, target));
+    const round = watchRound(targetName, target);
+    console.log(round.line);
     inRound = false;
+    if (words.includes("--until-idle") && round.idle) break;
     if (!stopped) await new Promise((r) => setTimeout(r, every * 60_000));
   }
   await flushPings();
   process.exit(0);
 }
 if (command !== "run" || !targetName || words.length === 0) {
-  console.error('usage: pnpm lightsout run <target> "<task text>" [--plan | --no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout watch <target> [--every <minutes>]\n       pnpm lightsout status [<target>]');
+  console.error('usage: pnpm lightsout run <target> "<task text>" [--plan | --no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout watch <target> [--every <minutes>] [--until-idle]\n       pnpm lightsout status [<target>]');
   process.exit(2);
 }
 

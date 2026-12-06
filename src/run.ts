@@ -6,7 +6,7 @@ import type { Target } from "./config.ts";
 import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
-import { fetchComments, isApproval, issueOf, loadTask, planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
+import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { ping, pingText } from "./notify.ts";
 import { parseResult } from "./result.ts";
 import { allAssumptions, listTasks, saveTask, type State, type TaskRecord } from "./task.ts";
@@ -49,8 +49,8 @@ function removeWorktree(repo: string, worktree: string): boolean {
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping };
-const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, post: postStatus, comments: fetchComments, ping };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState };
+const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
 
 const inFlight = new Set<Promise<void>>();
 /** Wait for pings still on their way. The CLI calls this once before it exits; the run flow never does. */
@@ -92,7 +92,7 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
 
 /** Load the Task, make the worktree and save the record in `intake`. */
 export function start(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
-  const task = loadTask(target.intake, ref, target.path);
+  const task = deps.load(target.intake, ref, target.path);
   const runId = new Date().toISOString().replace(/\D/g, "").slice(0, 17);
   const branch = `lightsout/${runId}-${slugOf(task.title)}`;
   const runDir = join(home, "runs", targetName, runId);
@@ -121,8 +121,8 @@ export function resume(rec: TaskRecord, target: Target, reply: string, home = jo
   return rec;
 }
 
-/** One watch round: resume every waiting Task of the target that has a reply, one at a time. A Task that errors is skipped, never fatal. Returns the round's line. */
-export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date()): string {
+/** One watch round: resume every waiting Task of the target that has a reply, one at a time. A Task that errors is skipped, never fatal. Then, if the target has `pickup`, start the next ready tickets. Returns the round's line and whether it was idle. */
+export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date()): { line: string; idle: boolean } {
   const waiting = listTasks(targetName, home).filter((r) => r.state === "waiting");
   const resumed: string[] = [];
   for (const rec of waiting) {
@@ -159,7 +159,33 @@ export function watchRound(targetName: string, target: Target, home = join(homed
       console.error(`${rec.runId}: ${(e as Error).message}`);
     }
   }
-  return `[${now.toTimeString().slice(0, 8)}] waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}`;
+  const picked = target.pickup ? pickUp(targetName, target, home, deps) : [];
+  // Idle: nothing happened, and no waiting question could still time out (a high-risk one is final once its note is posted).
+  const mayTimeOut = waiting.some((r) => r.state === "waiting" && r.waitingFor?.kind === "question" && ((r.waitingFor.risk === "low" && r.waitingFor.default) || !r.blockedPosted));
+  const line = `[${now.toTimeString().slice(0, 8)}] waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
+  return { line, idle: !resumed.length && !picked.length && !mayTimeOut };
+}
+
+/** Start and advance the open issues matching `pickup`, oldest first, when no Task of the target is mid-run. Returns the issue numbers started. */
+function pickUp(targetName: string, target: Target, home: string, deps: Deps): number[] {
+  const picked: number[] = [];
+  try {
+    const tasks = listTasks(targetName, home);
+    if (tasks.some((r) => r.state !== "waiting" && r.state !== "done" && r.state !== "stopped")) return picked;
+    const seen = new Set(tasks.map((r) => r.task.source));
+    for (const issue of deps.issues(target.path, target.pickup!).sort((a, b) => a.number - b.number)) {
+      try {
+        if (seen.has(`github:${issue.number}`) || blockersOf(issue.body).some((n) => deps.issueState(target.path, n) !== "CLOSED")) continue;
+        picked.push(issue.number);
+        advance(start(targetName, target, String(issue.number), home, deps), target, home, deps);
+      } catch (e) {
+        console.error(`#${issue.number}: ${(e as Error).message}`);
+      }
+    }
+  } catch (e) {
+    console.error(`pickup: ${(e as Error).message}`);
+  }
+  return picked;
 }
 
 /** Continue a saved record from its current state until `done` or `stopped`, saving after every change. Writes the ledger line at the end. */
@@ -276,4 +302,5 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(line)}\n`);
   return Object.assign(rec, { outcome });
 }
+
 

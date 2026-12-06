@@ -5,7 +5,7 @@ import { beforeAll, expect, test } from "vitest";
 import type { AgentRun } from "./agent.ts";
 import { loadTarget, type Target } from "./config.ts";
 import { git } from "./git.ts";
-import { isApproval, questionComment, repliesAfterQuestion } from "./intake.ts";
+import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
 import { advance, findReply, flushPings, resume, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
@@ -43,6 +43,9 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     },
     comments: () => [],
     ping: async () => [],
+    load: (intake, ref, cwd) => (intake === "github" ? { id: `issue-${ref}`, title: `Issue ${ref}`, body: `# Issue ${ref}`, source: `github:${ref}` } : loadTask(intake, ref, cwd)),
+    issues: () => [],
+    issueState: () => "CLOSED",
   };
   const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
@@ -131,7 +134,7 @@ test("watch: a round resumes the waiting Task with a reply, leaves the other, an
   advance(b, s.target, s.home, s.deps);
   s.deps.comments = (_cwd, source) => (source === "github:1" ? ["q <!-- lightsout -->", "use sqlite"] : ["q <!-- lightsout -->"]);
   s.deps.agent = () => agentRun(result());
-  const line = watchRound("t", s.target, s.home, s.deps, new Date(2026, 11, 5, 9, 8, 7));
+  const { line } = watchRound("t", s.target, s.home, s.deps, new Date(2026, 11, 5, 9, 8, 7));
   expect(line).toBe(`[09:08:07] waiting 2, resumed ${a.runId}`);
   expect(loadTaskRecord("t", a.runId, s.home).state).toBe("done");
   expect(loadTaskRecord("t", b.runId, s.home).state).toBe("waiting");
@@ -160,7 +163,7 @@ test("watch timeout: low risk with a default resumes, records the Assumption and
     bodies.push(JSON.stringify(args));
     return "https://x/pr/1";
   }) as Deps["deliver"];
-  expect(watchRound("t", s.target, s.home, s.deps, later)).toContain(`resumed ${rec.runId}`);
+  expect(watchRound("t", s.target, s.home, s.deps, later).line).toContain(`resumed ${rec.runId}`);
   expect(prompts[0]).toContain("No answer within 8 hours. Go ahead with your recommended default: sqlite.");
   const saved = loadTaskRecord("t", rec.runId, s.home);
   expect(saved.state).toBe("done");
@@ -333,3 +336,48 @@ test("status: lists Tasks that aren't done with state, age, title and what they 
   saveTask({ ...rec, state: "waiting", waitingFor: { kind: "question", text: "which db?" } }, s.home);
   expect(statusLines("t", s.home)[0]).toContain("waiting for question: which db?");
 });
+
+function pickupSetup(issues: { number: number; body?: string }[], closed: number[] = []) {
+  const s = setup({ agentText: result() });
+  s.target.pickup = "label:ready-for-agent";
+  s.target.intake = "github";
+  s.deps.issues = () => issues.map((i) => ({ number: i.number, title: `T${i.number}`, body: i.body ?? "" }));
+  s.deps.issueState = (_cwd, n) => (closed.includes(n) ? "CLOSED" : "OPEN");
+  return s;
+}
+
+test("pickup: an issue with an open blocker is skipped until the blocker closes", () => {
+  const closed: number[] = [];
+  const s = pickupSetup([{ number: 2, body: "Blocked by #1, #7" }], closed);
+  s.deps.issueState = (_cwd, n) => (closed.includes(n) ? "CLOSED" : "OPEN");
+  expect(watchRound("t", s.target, s.home, s.deps).line).toContain("picked up none");
+  closed.push(1);
+  expect(watchRound("t", s.target, s.home, s.deps).line).toContain("picked up none");
+  closed.push(7);
+  expect(watchRound("t", s.target, s.home, s.deps).line).toContain("picked up #2");
+  expect(listTasks("t", s.home).map((r) => r.state)).toEqual(["done"]);
+});
+
+test("pickup: an issue with an existing record is skipped, and two eligible ones run oldest first", () => {
+  const s = pickupSetup([{ number: 3 }, { number: 1 }, { number: 2 }]);
+  const seen: string[] = [];
+  const load = s.deps.load;
+  s.deps.load = (intake, ref, cwd) => (seen.push(ref), load(intake, ref, cwd));
+  const old = start("t", s.target, "1", s.home, s.deps);
+  old.state = "done";
+  old.task.source = "github:1";
+  saveTask(old, s.home);
+  seen.length = 0;
+  const { line } = watchRound("t", s.target, s.home, s.deps);
+  expect(line).toContain("picked up #2 #3");
+  expect(seen).toEqual(["2", "3"]);
+});
+
+test("watch --until-idle: a round that did nothing is idle, a pickup round is not", () => {
+  const s = pickupSetup([{ number: 1 }]);
+  expect(watchRound("t", s.target, s.home, s.deps).idle).toBe(false);
+  expect(watchRound("t", s.target, s.home, s.deps).idle).toBe(true);
+});
+
+
+
