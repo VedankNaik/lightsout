@@ -1,6 +1,8 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { z } from "zod";
 import { runAgent } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, prBody } from "./delivery.ts";
@@ -45,6 +47,64 @@ function removeWorktree(repo: string, worktree: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+const SealFiles = z.object({ files: z.array(z.string().min(1)).min(1) });
+
+const sealPrompt = (task: string, instructions: string, sealer: string) => `You are working unattended on one Task in this repository, in a scratch checkout of the code as it is before the Task. Nobody will answer questions.
+
+## Task
+
+${task}
+${sealer ? `\n## How sealed tests are written here\n\n${sealer}\n` : ""}
+## Now
+
+Write acceptance tests for exactly what the Task asks, in this repository's test style. Write no implementation and change nothing else. The tests must fail now, because the Task is not done yet.
+${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}
+Your last message must be only this JSON object, nothing else, listing the test files you wrote as paths relative to the repository root:
+  { "files": ["relative/path.test.ts"] }
+`;
+
+/** The seal state: sealed tests written by a separate agent in a scratch worktree at the base ref. Returns the reason to stop, or "" when `rec.sealed` is saved. The scratch worktree is always removed. */
+function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOpts: Parameters<Deps["agent"]>[0]): string {
+  const sealed = target.sealed!;
+  const scratch = join(home, "worktrees", rec.target, `${rec.runId}-seal`);
+  try {
+    git(target.path, ["worktree", "add", "-q", "--detach", scratch, rec.base]);
+    const setup = runCommands(scratch, target.setup);
+    writeFileSync(join(rec.runDir, "sealed.log"), setup.output);
+    if (!setup.ok) return "setup failed in the sealed scratch worktree, see sealed.log";
+    const prompt = sealPrompt(rec.task.body, target.instructions, sealed.instructions ?? "");
+    writeFileSync(join(rec.runDir, "seal-prompt.md"), prompt);
+    const agent = deps.agent({ ...agentOpts, cwd: scratch, prompt }); // a fresh session; its id is not kept
+    writeFileSync(join(rec.runDir, "seal-agent.json"), agent.stdout);
+    rec.costUsd += agent.costUsd;
+    if (!agent.ok) return agent.reason;
+    const text = agent.text;
+    let files: string[];
+    try {
+      files = SealFiles.parse(JSON.parse(text!.slice(text!.indexOf("{"), text!.lastIndexOf("}") + 1))).files;
+    } catch {
+      return "sealer returned no valid { files } result";
+    }
+    const out: { path: string; sha256: string }[] = [];
+    for (const f of files) {
+      const abs = resolve(scratch, f);
+      const rel = relative(scratch, abs);
+      if (rel.startsWith("..") || isAbsolute(rel) || !existsSync(abs) || !statSync(abs).isFile()) return `sealer listed a file that is not in the repository: ${f}`;
+      const dest = join(rec.runDir, "sealed", rel);
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(abs, dest);
+      out.push({ path: rel.replaceAll("\\", "/"), sha256: createHash("sha256").update(readFileSync(abs)).digest("hex") });
+    }
+    const run = runCommands(scratch, [sealed.run.replaceAll("{files}", out.map((f) => `"${f.path}"`).join(" "))]);
+    writeFileSync(join(rec.runDir, "sealed.log"), run.output);
+    if (run.ok) return "sealed tests pass before any change, so they test nothing";
+    rec.sealed = out;
+    return "";
+  } finally {
+    removeWorktree(target.path, scratch);
   }
 }
 
@@ -223,8 +283,12 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     if (rec.state === "intake") {
       const setup = runCommands(worktree, target.setup);
       writeFileSync(join(runDir, "setup.log"), setup.output);
-      if (setup.ok) setState(rec, (rec.plan ?? target.planGate) ? "plan" : "build", o);
-      else outcome = stop("setup failed, see setup.log");
+      if (!setup.ok) outcome = stop("setup failed, see setup.log");
+      else setState(rec, target.sealed && !rec.sealed ? "seal" : (rec.plan ?? target.planGate) ? "plan" : "build", o);
+    } else if (rec.state === "seal") {
+      const reason = seal(rec, target, home, deps, agentOpts);
+      if (reason) outcome = stop(reason, "stopped");
+      else setState(rec, (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "plan") {
       // Plan mode changes nothing; the agent's last message is the plan (a reply resumes the session for a new one).
       const resume = rec.reply ? rec.sessionId : undefined;
