@@ -407,6 +407,20 @@ test("pickup: an issue with an existing record is skipped, and two eligible ones
   expect(seen).toEqual(["2", "3"]);
 });
 
+test("interrupted: a record with a dead pid is stopped and stops blocking pickup; the current pid is left alone", () => {
+  const s = pickupSetup([{ number: 5 }]);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(rec.pid).toBe(process.pid);
+  expect(watchRound("t", s.target, s.home, s.deps).line).toContain("picked up none");
+  expect(loadTaskRecord("t", rec.runId, s.home).state).toBe("intake");
+  saveTask({ ...rec, pid: 2 ** 30 }, s.home);
+  expect(watchRound("t", s.target, s.home, s.deps).line).toContain("picked up #5");
+  const saved = loadTaskRecord("t", rec.runId, s.home);
+  expect(saved.state).toBe("stopped");
+  expect(saved.reason).toContain("interrupted");
+  expect(saved.pid).toBeUndefined();
+});
+
 test("watch --until-idle: a round that did nothing is idle, a pickup round is not", () => {
   const s = pickupSetup([{ number: 1 }]);
   expect(watchRound("t", s.target, s.home, s.deps).idle).toBe(false);
