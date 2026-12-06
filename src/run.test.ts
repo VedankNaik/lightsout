@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+﻿import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -415,6 +415,7 @@ test("watch --until-idle: a round that did nothing is idle, a pickup round is no
 
 
 
+const built = `require("fs").existsSync("a.txt") || process.exit(1)`; // fails on the base, passes once the build wrote a.txt
 function sealSetup(sealerText: (files: string[]) => string, testBody: string) {
   const s = setup({ agentText: result() });
   const sealer = s.deps.agent;
@@ -431,15 +432,15 @@ function sealSetup(sealerText: (files: string[]) => string, testBody: string) {
 const filesOf = (files: string[]) => JSON.stringify({ files });
 
 test("seal: failing sealed tests are kept with hashes, then build runs; the scratch worktree is gone", () => {
-  const s = sealSetup(filesOf, "process.exit(1)");
+  const s = sealSetup(filesOf, built);
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   const out = advance(rec, s.target, s.home, s.deps);
   expect(out.outcome).toBe("committed");
   const saved = loadTaskRecord("t", rec.runId, s.home);
   expect(saved.history.map((h) => h.state)).toEqual(["intake", "seal", "build", "verify", "ship", "done"]);
-  expect(saved.sealed).toEqual([{ path: "x.test.js", sha256: createHash("sha256").update("process.exit(1)").digest("hex") }]);
+  expect(saved.sealed).toEqual([{ path: "x.test.js", sha256: createHash("sha256").update(built).digest("hex") }]);
   expect(saved.sessionId).toBe("s1");
-  expect(readFileSync(join(rec.runDir, "sealed", "x.test.js"), "utf8")).toBe("process.exit(1)");
+  expect(readFileSync(join(rec.runDir, "sealed", "x.test.js"), "utf8")).toBe(built);
   expect(readFileSync(join(rec.runDir, "sealed.log"), "utf8")).toContain("node");
   expect(s.seen[0].prompt).toContain("put tests in the root");
   expect(s.seen[0].prompt).toContain("Add a thing");
@@ -469,5 +470,71 @@ test("seal: no sealed config skips the state", () => {
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   advance(rec, s.target, s.home, s.deps);
   expect(rec.history.map((h) => h.state)).not.toContain("seal");
+});
+
+
+function verifySetup(testBody: string, repairRounds = 1) {
+  const s = sealSetup(filesOf, testBody);
+  const builder = s.deps.agent;
+  const prompts: string[] = [];
+  s.deps.agent = (opts) => {
+    if (opts.resume) {
+      prompts.push(opts.prompt);
+      writeFileSync(join(opts.cwd, "fix.txt"), "f");
+      git(opts.cwd, ["add", "-A"]);
+      git(opts.cwd, ["commit", "-q", "-m", "fix"]);
+      return agentRun(result());
+    }
+    return builder(opts);
+  };
+  s.target = { ...s.target, caps: { ...s.target.caps, repairRounds } };
+  const bodies: string[] = [];
+  s.deps.deliver = (d) => (bodies.push(d.body), "https://x/pr/1");
+  return { ...s, prompts, bodies };
+}
+const needsFix = `require("fs").existsSync("fix.txt") || process.exit(1) // SECRET_MARKER`;
+
+test("verify: sealed tests that pass are committed and reported", () => {
+  const s = verifySetup(needsFix);
+  s.deps.agent = ((inner) => (opts) => {
+    if (!opts.prompt.includes("acceptance tests")) writeFileSync(join(opts.cwd, "fix.txt"), "f"); // the build already satisfies them
+    return inner(opts);
+  })(s.deps.agent);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  expect(git(s.repo, ["log", "--format=%s", `main..${rec.branch}`])).toContain("Add sealed acceptance tests");
+  expect(git(s.repo, ["ls-tree", "-r", "--name-only", rec.branch])).toContain("x.test.js");
+  expect(s.bodies[0]).toContain("## Sealed tests");
+  expect(s.bodies[0]).toContain("`x.test.js`");
+  expect(s.prompts).toEqual([]);
+});
+
+test("verify: a changed sealed file stops the Task", () => {
+  const s = verifySetup(built);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  s.deps.agent = ((inner) => (opts) => {
+    const r = inner(opts);
+    if (!opts.prompt.includes("acceptance tests")) writeFileSync(join(rec.runDir, "sealed", "x.test.js"), "process.exit(0) // edited");
+    return r;
+  })(s.deps.agent);
+  const out = advance(rec, s.target, s.home, s.deps);
+  expect(out).toMatchObject({ state: "stopped", reason: "sealed file changed since sealing: x.test.js" });
+});
+
+test("verify: a failing sealed test gets a repair round with output but no test source", () => {
+  const s = verifySetup(needsFix);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  expect(s.prompts).toHaveLength(1);
+  expect(s.prompts[0]).toContain("x.test.js"); // the failing output names the command
+  expect(s.prompts[0]).not.toContain("SECRET_MARKER");
+  expect(git(s.repo, ["ls-tree", "-r", "--name-only", rec.branch])).toContain("x.test.js");
+  expect(git(s.repo, ["ls-tree", "-r", "--name-only", rec.branch])).toContain("fix.txt");
+});
+
+test("verify: sealed tests still failing after the repair rounds stop the Task", () => {
+  const s = verifySetup("process.exit(1)", 0);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps)).toMatchObject({ state: "stopped", reason: "sealed tests still failing after the repair rounds" });
 });
 
