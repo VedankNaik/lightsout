@@ -589,6 +589,34 @@ test("verify: a failing sealed test gets a repair round with output but no test 
   expect(git(s.repo, ["ls-tree", "-r", "--name-only", rec.branch])).toContain("fix.txt");
 });
 
+function gateRepair(repairText: string) {
+  const s = setup({ agentText: result({ summary: "first", assumptions: [{ point: "p1", assumed: "a1", why: "w", risk: "low" }] }) });
+  s.deps.gate = (o) => { o.repair("fix", "s1"); return { ok: true, output: "gate output", costUsd: 0, reason: "" }; };
+  const bodies: string[] = [];
+  s.deps.deliver = (d) => (bodies.push(d.body), "https://x/pr/1");
+  const first = s.deps.agent;
+  s.deps.agent = (opts) => (opts.resume ? agentRun(repairText) : first(opts));
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  return { rec, body: bodies[0] };
+}
+
+test("verify: a Gate repair round's summary and Assumptions replace the first build's", () => {
+  const { rec, body } = gateRepair(result({ summary: "second", assumptions: [{ point: "p2", assumed: "a2", why: "w", risk: "high" }] }));
+  expect(rec.summary).toBe("second");
+  expect(rec.assumptions).toEqual([{ point: "p2", assumed: "a2", why: "w", risk: "high" }]);
+  expect(body).toContain("second");
+  expect(body).toContain("p2");
+  expect(body).not.toContain("p1");
+});
+
+test("verify: an unparseable repair result keeps the previous summary and Assumptions", () => {
+  const { rec, body } = gateRepair("no json here");
+  expect(rec.summary).toBe("first");
+  expect(rec.assumptions).toHaveLength(1);
+  expect(body).toContain("p1");
+});
+
 test("verify: sealed tests still failing after the repair rounds stop the Task", () => {
   const s = verifySetup("process.exit(1)", 0);
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
