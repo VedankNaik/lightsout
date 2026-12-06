@@ -32,3 +32,9 @@ test("question shapes: object with risk and default, low risk without default co
   expect(parseResult(JSON.stringify({ ...ok, question: { text: "q", risk: "low" } })).result?.question).toMatchObject({ text: "q", risk: "high" });
   expect(parseResult(JSON.stringify({ ...ok, question: { text: "q" } })).reason).toMatch(/invalid result/);
 });
+
+test("a null question means no question", () => {
+  const r = parseResult(JSON.stringify({ summary: "s", assumptions: [], question: null }));
+  expect(r.reason).toBe("");
+  expect(r.result?.question).toBeUndefined();
+});

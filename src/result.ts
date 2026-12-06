@@ -13,7 +13,8 @@ const Question = z
 const Result = z.object({
   summary: z.string(),
   assumptions: z.array(Assumption),
-  question: Question.optional(),
+  // Agents often send null for "no question".
+  question: Question.nullish().transform((q) => q ?? undefined),
 });
 export type AgentResult = z.infer<typeof Result>;
 
