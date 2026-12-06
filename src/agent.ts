@@ -1,5 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { TIMEOUT_EXIT } from "./agent-runner.ts";
 import { gitEnv } from "./git.ts";
+
+const runner = fileURLToPath(new URL("./agent-runner.ts", import.meta.url));
 
 export type AgentRun = {
   ok: boolean;
@@ -30,18 +34,20 @@ export function runAgent(o: {
   args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
   // Nobody is there to answer prompts; lightsout, not the agent, pushes. Skipping permissions would defeat plan mode.
   args.push(...(o.plan ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]), "--disallowedTools", "Bash(git push:*)");
-  // shortcut: a timeout kills claude but not processes it started (dev servers), kill the tree when that bites.
-  const r = spawnSync("claude", args, {
+  // The wrapper owns the timer: spawnSync's timeout would kill claude but not the processes it started (dev servers).
+  const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), "claude", ...args], {
     cwd: o.cwd,
     input: o.prompt,
     encoding: "utf8",
-    timeout: o.timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
+    // Backstop only: the wrapper should always exit first.
+    timeout: o.timeoutMs + 120_000,
     // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
     env: { ...gitEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
   });
   const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
   if (r.error) return { ...base, ok: false, reason: r.error.message };
+  if (r.status === TIMEOUT_EXIT) return { ...base, ok: false, reason: `agent timed out after ${o.timeoutMs / 60_000} minutes` };
   let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string };
   try {
     json = JSON.parse(r.stdout);
