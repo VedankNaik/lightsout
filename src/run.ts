@@ -366,6 +366,8 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         const check = () => {
           for (const f of rec.sealed!) {
             const dest = join(worktree, f.path);
+            // Sealed files are removed after every check, so anything here is the builder's own file.
+            if (existsSync(dest)) return { ok: false, output: "", reason: `the build has its own file at a sealed test's path: ${f.path}` };
             mkdirSync(dirname(dest), { recursive: true });
             copyFileSync(join(runDir, "sealed", f.path), dest);
             if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
