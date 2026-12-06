@@ -1,7 +1,10 @@
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTarget } from "./config.ts";
+import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, findReply, flushPings, resume, retry, start, watchRound } from "./run.ts";
 import { loadTaskRecord, statusLines } from "./task.ts";
 
@@ -34,6 +37,22 @@ if (command === "resume") {
   await flushPings();
   process.exit(record.outcome === "failed" ? 1 : 0);
 }
+if (command === "schedule" || command === "unschedule") {
+  const i = words.indexOf("--every");
+  const every = i >= 0 ? Number(words[i + 1]) : 5;
+  if (!targetName || !(every > 0)) {
+    console.error("usage: pnpm lightsout schedule <target> [--every <minutes>]\n       pnpm lightsout unschedule <target>");
+    process.exit(2);
+  }
+  let args = unscheduleArgs(targetName);
+  if (command === "schedule") {
+    loadTarget(join(root, "targets", `${targetName}.json`)); // fail on an unknown Target before registering
+    mkdirSync(join(homedir(), ".lightsout"), { recursive: true });
+    args = scheduleArgs(targetName, every, fileURLToPath(import.meta.url));
+  }
+  const r = spawnSync("schtasks", args, { stdio: "inherit" });
+  process.exit(r.status ?? 1);
+}
 if (command === "retry") {
   const [runId] = words;
   if (!targetName || !runId) {
@@ -57,7 +76,7 @@ if (command === "watch") {
   const i = words.indexOf("--every");
   const every = i >= 0 ? Number(words[i + 1]) : 5;
   if (!targetName || !(every > 0)) {
-    console.error("usage: pnpm lightsout watch <target> [--every <minutes>] [--until-idle]");
+    console.error("usage: pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once]");
     process.exit(2);
   }
   const target = loadTarget(join(root, "targets", `${targetName}.json`));
@@ -73,14 +92,24 @@ if (command === "watch") {
     const round = watchRound(targetName, target);
     console.log(round.line);
     inRound = false;
-    if (words.includes("--until-idle") && round.idle) break;
+    if (words.includes("--once") || (words.includes("--until-idle") && round.idle)) break;
     if (!stopped) await new Promise((r) => setTimeout(r, every * 60_000));
   }
   await flushPings();
   process.exit(0);
 }
 if (command !== "run" || !targetName || words.length === 0) {
-  console.error('usage: pnpm lightsout run <target> "<task text>" [--plan | --no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout retry <target> <run id>\n       pnpm lightsout watch <target> [--every <minutes>] [--until-idle]\n       pnpm lightsout status [<target>]');
+  console.error(
+    [
+      'usage: pnpm lightsout run <target> "<task text>" [--plan | --no-plan]',
+      '       pnpm lightsout resume <target> <run id> [--reply "<text>"]',
+      "       pnpm lightsout retry <target> <run id>",
+      "       pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once]",
+      "       pnpm lightsout schedule <target> [--every <minutes>]",
+      "       pnpm lightsout unschedule <target>",
+      "       pnpm lightsout status [<target>]",
+    ].join("\n"),
+  );
   process.exit(2);
 }
 

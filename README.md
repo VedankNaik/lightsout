@@ -46,6 +46,17 @@ When a Task moves to `waiting`, `done` or `stopped`, lightsout sends "`<target>:
 
 A channel whose variable is not set fails its ping with a message naming the variable.
 
+## Watch in the background (Windows)
+
+`pnpm lightsout watch <name> --once` runs one watch round and exits. To run a round every few minutes without a terminal, register a Windows scheduled task:
+
+```
+pnpm lightsout schedule <name> [--every <minutes>]   # default 5; task "lightsout-watch-<name>"
+pnpm lightsout unschedule <name>
+```
+
+Each round's output is appended to `~/.lightsout/watch-<name>.log`. Calling `schedule` again replaces the task (use it to change `--every`).
+
 ## Design
 
 - [v1 spec](docs/specs/2026-12-v1.md)
