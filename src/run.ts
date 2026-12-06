@@ -3,7 +3,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSy
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
-import { runAgent } from "./agent.ts";
+import { runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
@@ -346,13 +346,19 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       else setState(rec, "verify", o);
     } else if (rec.state === "verify") {
       // The Gate decides, not the agent's claim; a Gate that still fails after the repair rounds delivers nothing.
+      // A repair round's result describes the code as it now is; one that doesn't parse keeps the previous summary and Assumptions.
+      const keepResult = (a: AgentRun) => {
+        const r = a.ok ? parseResult(a.text).result : undefined;
+        if (r) { rec.summary = r.summary; rec.assumptions = r.assumptions; writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(r.assumptions, null, 2)); }
+        return a;
+      };
       const gate = deps.gate({
         cwd: worktree,
         base,
         gate: target.gate,
         rounds: target.caps.repairRounds,
         sessionId: rec.sessionId,
-        repair: (p, resume) => deps.agent({ ...agentOpts, prompt: p, resume }),
+        repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume })),
       });
       rec.costUsd += gate.costUsd;
       writeFileSync(join(runDir, "gate.log"), gate.output);
@@ -386,7 +392,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         for (let round = 1; !sealedRun.ok && !sealedRun.reason; round++) {
           if (round > target.caps.repairRounds || !rec.sessionId) { sealedRun.reason = "sealed tests still failing after the repair rounds"; break; }
           const prompt = `lightsout ran sealed acceptance tests after you finished and they failed. You can't see the tests; fix the code so they pass, commit, and end with the same JSON result as before.\n\n${sealedRun.output.slice(-20_000)}`;
-          const a = deps.agent({ ...agentOpts, prompt, resume: rec.sessionId });
+          const a = keepResult(deps.agent({ ...agentOpts, prompt, resume: rec.sessionId }));
           rec.costUsd += a.costUsd;
           if (!a.ok) { sealedRun.reason = `sealed repair round ${round}: ${a.reason}`; break; }
           rec.sessionId = a.sessionId ?? rec.sessionId;
