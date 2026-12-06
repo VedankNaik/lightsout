@@ -40,6 +40,8 @@ export function runAgent(o: {
     input: o.prompt,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
+    // Backstop only: the wrapper should always exit first.
+    timeout: o.timeoutMs + 120_000,
     // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
     env: { ...gitEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
   });
