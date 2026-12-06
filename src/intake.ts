@@ -85,7 +85,11 @@ export const workItemOf = (task: Task): string | undefined => /^azure-boards:(\d
 export const STATUS_MARK = "<!-- lightsout -->";
 
 /** A question on the ticket as its own comment, ending with the marker. */
-export const questionComment = (q: string): string => `lightsout has a question:\n\n${q}\n\n${STATUS_MARK}`;
+export const questionComment = (q: { text: string; risk: string; default?: string }): string =>
+  `lightsout has a question:\n\n${q.text}\n\nRisk: ${q.risk}${q.default ? `\nRecommended default: ${q.default}` : ""}\n\n${STATUS_MARK}`;
+
+/** A note from lightsout on the ticket (timeout outcomes), marked so it is never read as a reply. */
+export const noteComment = (text: string): string => `lightsout: ${text}\n\n${STATUS_MARK}`;
 
 /** A plan on the ticket as its own comment, ending with the marker. */
 export const planComment = (plan: string): string => `lightsout plan:\n\n${plan}\n\nReply "approve" to build it, or reply with changes to get a new plan.\n\n${STATUS_MARK}`;

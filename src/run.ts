@@ -6,9 +6,9 @@ import type { Target } from "./config.ts";
 import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
-import { fetchComments, isApproval, issueOf, loadTask, planComment, postStatus, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
+import { fetchComments, isApproval, issueOf, loadTask, planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { parseResult } from "./result.ts";
-import { listTasks, saveTask, type State, type TaskRecord } from "./task.ts";
+import { allAssumptions, listTasks, saveTask, type State, type TaskRecord } from "./task.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
 export type Outcome = "committed" | "no-changes" | "failed" | "stopped" | "waiting";
@@ -30,8 +30,8 @@ const CONTRACT = `
 - Work only in this repository.
 - Commit your work in small commits with clear messages. Never push.
 - Your last message must be only this JSON object, nothing else:
-  {"summary": "what you did", "assumptions": [{"point": "the open point", "assumed": "what you assumed", "why": "why", "risk": "low" | "high"}], "question": "only if you cannot go on"}
-  List every decision you took on an open point as an assumption (use [] if none). Set "question" only if you cannot continue; the Run then waits for a reply. Without a valid JSON result the Run stops.
+  {"summary": "what you did", "assumptions": [{"point": "the open point", "assumed": "what you assumed", "why": "why", "risk": "low" | "high"}], "question": {"text": "only if you cannot go on", "risk": "low" | "high", "default": "the answer you recommend"}}
+  List every decision you took on an open point as an assumption (use [] if none). Set "question" only if you cannot continue; the Run then waits for a reply. Give the question's risk ("low" only if a wrong guess is cheap to undo) and your recommended default; if nobody answers in time, a low-risk question goes ahead with its default, a high-risk one keeps waiting. Without a valid JSON result the Run stops.
 `;
 
 const quoteReply = (reply: string) => `Your question was answered:\n\n${reply}\n`;
@@ -102,8 +102,32 @@ export function watchRound(targetName: string, target: Target, home = join(homed
   const resumed: string[] = [];
   for (const rec of waiting) {
     try {
-      const text = findReply(rec, target, undefined, deps);
-      if (!text) continue;
+      let text = findReply(rec, target, undefined, deps);
+      if (!text) {
+        const w = rec.waitingFor!;
+        const hours = target.ask.timeoutHours;
+        const since = Date.parse([...rec.history].reverse().find((h) => h.state === "waiting")!.at);
+        if (w.kind !== "question" || now.getTime() - since <= hours * 3_600_000) continue; // a plan never times out
+        const say = (t: string) => {
+          try {
+            deps.post(target.path, rec.task.source, noteComment(t));
+          } catch (e) {
+            rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+            saveTask(rec, home);
+          }
+        };
+        if (w.risk !== "low" || !w.default) {
+          if (!rec.blockedPosted) {
+            rec.blockedPosted = true;
+            saveTask(rec, home);
+            say(`no answer within ${hours} hours; this Task is blocked until someone answers.`);
+          }
+          continue;
+        }
+        rec.lightsoutAssumptions = [...(rec.lightsoutAssumptions ?? []), { point: w.text, assumed: w.default, why: `no answer within ${hours} hours`, risk: "low" }];
+        say(`no answer within ${hours} hours; going ahead with the recommended default: ${w.default}`);
+        text = `No answer within ${hours} hours. Go ahead with your recommended default: ${w.default}.`;
+      }
       advance(resume(rec, target, text, home, deps), target, home, deps);
       resumed.push(rec.runId);
     } catch (e) {
@@ -172,7 +196,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       // A question waits for a reply, keeping worktree and session; no valid result stops, nothing is committed for the agent.
       if (parsed.result?.question) {
         const q = parsed.result.question;
-        setState(rec, "waiting", o, { waitingFor: { kind: "question", text: q } });
+        setState(rec, "waiting", o, { waitingFor: { kind: "question", text: q.text, risk: q.risk, default: q.default }, blockedPosted: false });
         try {
           deps.post(target.path, rec.task.source, questionComment(q));
         } catch (e) {
@@ -206,7 +230,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       try {
         if (outcome === "committed" && target.delivery !== "commit") {
           const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
-          const body = prBody(rec.summary ?? "", rec.assumptions ?? [], gateOutput) + (issue ? `\nCloses #${issue}\n` : "");
+          const body = prBody(rec.summary ?? "", allAssumptions(rec), gateOutput) + (issue ? `\nCloses #${issue}\n` : "");
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
         }
       } catch (e) {
@@ -223,7 +247,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   }
 
   const task = rec.task;
-  const line = { at: new Date().toISOString(), target: rec.target, task: task.title, taskId: task.id, branch: rec.branch, outcome, reason: rec.reason ?? "", pr: rec.pr, summary: rec.summary, assumptions: rec.assumptions, costUsd: rec.costUsd, run: runDir, worktree: removed ? undefined : worktree, commentError: rec.commentError };
+  const line = { at: new Date().toISOString(), target: rec.target, task: task.title, taskId: task.id, branch: rec.branch, outcome, reason: rec.reason ?? "", pr: rec.pr, summary: rec.summary, assumptions: allAssumptions(rec), costUsd: rec.costUsd, run: runDir, worktree: removed ? undefined : worktree, commentError: rec.commentError };
   appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(line)}\n`);
   return Object.assign(rec, { outcome });
 }
