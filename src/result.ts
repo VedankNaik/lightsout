@@ -1,9 +1,19 @@
 import { z } from "zod";
 
+export const Assumption = z.object({ point: z.string(), assumed: z.string(), why: z.string(), risk: z.enum(["low", "high"]) });
+
+// A plain string is a high-risk question with no default; low risk without a default counts as high.
+const Question = z
+  .union([
+    z.string().min(1).transform((text) => ({ text, risk: "high" as const, default: undefined as string | undefined })),
+    z.object({ text: z.string().min(1), risk: z.enum(["low", "high"]), default: z.string().min(1).optional() }),
+  ])
+  .transform((q) => ({ ...q, risk: q.default ? q.risk : ("high" as const) }));
+
 const Result = z.object({
   summary: z.string(),
-  assumptions: z.array(z.object({ point: z.string(), assumed: z.string(), why: z.string(), risk: z.enum(["low", "high"]) })),
-  question: z.string().min(1).optional(),
+  assumptions: z.array(Assumption),
+  question: Question.optional(),
 });
 export type AgentResult = z.infer<typeof Result>;
 
@@ -20,6 +30,6 @@ export function parseResult(text: string | undefined): { result?: AgentResult; r
   }
   const r = Result.safeParse(json);
   if (!r.success) return { reason: `invalid result: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}` };
-  if (r.data.question) return { result: r.data, reason: `agent asked: ${r.data.question}` };
+  if (r.data.question) return { result: r.data, reason: `agent asked: ${r.data.question.text}` };
   return { result: r.data, reason: "" };
 }

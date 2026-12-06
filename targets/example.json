@@ -7,5 +7,6 @@
   "setup": ["pnpm install"],
   "gate": ["pnpm typecheck", "pnpm test"],
   "model": "claude-sonnet-5-5",
+  "ask": { "timeoutHours": 8 },
   "caps": { "maxTurns": 150, "maxBudgetUsd": 15, "wallMinutes": 120, "repairRounds": 2 }
 }
