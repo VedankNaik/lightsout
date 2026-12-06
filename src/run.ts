@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { runAgent } from "./agent.ts";
@@ -118,6 +118,25 @@ export function resume(rec: TaskRecord, target: Target, reply: string, home = jo
   if (rec.waitingFor?.kind !== "plan") setState(rec, "build", o, { waitingFor: undefined, reply: quoteReply(reply) });
   else if (isApproval(reply)) setState(rec, "build", o, { waitingFor: undefined, reply: "The plan is approved. Implement it." });
   else setState(rec, "plan", o, { waitingFor: undefined, reply: `New instructions for the plan:\n\n${reply}\n\nReply with the revised plan, changing nothing.` });
+  return rec;
+}
+
+/** Put a stopped Task back in the state it stopped in; the next `advance` continues there, with worktree, branch, session and cost kept. A build that stopped on a missing or invalid result takes the saved agent.json if it parses now. */
+export function retry(rec: TaskRecord, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
+  if (rec.state !== "stopped") throw new Error(`Task ${rec.runId} is not stopped (${rec.state})`);
+  if (!existsSync(rec.worktree)) throw new Error(`Task ${rec.runId} cannot retry: its worktree is gone (${rec.worktree})`);
+  const from = rec.history.at(-2)?.state ?? "intake";
+  const o = { home, target, deps };
+  setState(rec, from, o, { reason: undefined });
+  if (from === "build") {
+    try {
+      const parsed = parseResult((JSON.parse(readFileSync(join(rec.runDir, "agent.json"), "utf8")) as { result?: string }).result);
+      if (parsed.result && !parsed.result.question) {
+        writeFileSync(join(rec.runDir, "assumptions.json"), JSON.stringify(parsed.result.assumptions, null, 2));
+        setState(rec, "verify", o, { summary: parsed.result.summary, assumptions: parsed.result.assumptions });
+      }
+    } catch {} // no usable agent.json: build runs the agent again
+  }
   return rec;
 }
 

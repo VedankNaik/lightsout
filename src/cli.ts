@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTarget } from "./config.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
-import { advance, findReply, flushPings, resume, start, watchRound } from "./run.ts";
+import { advance, findReply, flushPings, resume, retry, start, watchRound } from "./run.ts";
 import { loadTaskRecord, statusLines } from "./task.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,6 +53,25 @@ if (command === "schedule" || command === "unschedule") {
   const r = spawnSync("schtasks", args, { stdio: "inherit" });
   process.exit(r.status ?? 1);
 }
+if (command === "retry") {
+  const [runId] = words;
+  if (!targetName || !runId) {
+    console.error("usage: pnpm lightsout retry <target> <run id>");
+    process.exit(2);
+  }
+  const target = loadTarget(join(root, "targets", `${targetName}.json`));
+  let rec;
+  try {
+    rec = retry(loadTaskRecord(targetName, runId), target);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  const record = advance(rec, target);
+  console.log(JSON.stringify(record, null, 2));
+  await flushPings();
+  process.exit(record.outcome === "failed" ? 1 : 0);
+}
 if (command === "watch") {
   const i = words.indexOf("--every");
   const every = i >= 0 ? Number(words[i + 1]) : 5;
@@ -80,7 +99,17 @@ if (command === "watch") {
   process.exit(0);
 }
 if (command !== "run" || !targetName || words.length === 0) {
-  console.error('usage: pnpm lightsout run <target> "<task text>" [--plan | --no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once]\n       pnpm lightsout schedule <target> [--every <minutes>]\n       pnpm lightsout unschedule <target>\n       pnpm lightsout status [<target>]');
+  console.error(
+    [
+      'usage: pnpm lightsout run <target> "<task text>" [--plan | --no-plan]',
+      '       pnpm lightsout resume <target> <run id> [--reply "<text>"]',
+      "       pnpm lightsout retry <target> <run id>",
+      "       pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once]",
+      "       pnpm lightsout schedule <target> [--every <minutes>]",
+      "       pnpm lightsout unschedule <target>",
+      "       pnpm lightsout status [<target>]",
+    ].join("\n"),
+  );
   process.exit(2);
 }
 
