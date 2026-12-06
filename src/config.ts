@@ -12,6 +12,8 @@ const Target = z.object({
   instructions: z.string().default(""),
   // Off by default: a Task waits only for a question (ADR 0011).
   planGate: z.boolean().default(false),
+  // Sealed acceptance tests, written before the build by a separate agent; `run` has a {files} placeholder.
+  sealed: z.object({ run: z.string(), instructions: z.string().optional() }).optional(),
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),

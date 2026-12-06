@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { Assumption } from "./result.ts";
 
-export const STATES = ["intake", "plan", "build", "verify", "ship", "waiting", "done", "stopped"] as const;
+export const STATES = ["intake", "seal", "plan", "build", "verify", "ship", "waiting", "done", "stopped"] as const;
 export type State = (typeof STATES)[number];
 
 const TaskRecord = z.object({
@@ -31,6 +31,8 @@ const TaskRecord = z.object({
   pr: z.string().optional(),
   reason: z.string().optional(),
   summary: z.string().optional(),
+  /** The sealed test files kept in `<run folder>/sealed/`, with their hashes. */
+  sealed: z.array(z.object({ path: z.string(), sha256: z.string() })).optional(),
   assumptions: z.array(Assumption).optional(),
   statusCommentId: z.string().optional(),
   commentError: z.string().optional(),
