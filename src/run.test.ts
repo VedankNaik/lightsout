@@ -6,7 +6,7 @@ import type { AgentRun } from "./agent.ts";
 import { loadTarget, type Target } from "./config.ts";
 import { git } from "./git.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
-import { advance, findReply, flushPings, resume, start, watchRound, type Deps } from "./run.ts";
+import { advance, findReply, flushPings, resume, retry, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
 beforeAll(() => {
@@ -285,6 +285,38 @@ test("advance: a failing Gate stops the Task", () => {
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   advance(rec, s.target, s.home, s.deps);
   expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "stopped", reason: "Gate still failing" });
+});
+
+test("retry: from verify after a Gate failure reaches done, keeping cost and session", () => {
+  const s = setup({ agentText: result(), gateOk: false });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  s.deps.gate = () => ({ ok: true, output: "gate output", costUsd: 0.25, reason: "" });
+  const out = advance(retry(loadTaskRecord("t", rec.runId, s.home), s.target, s.home, s.deps), s.target, s.home, s.deps);
+  expect(out).toMatchObject({ outcome: "committed", state: "done", reason: undefined, sessionId: "s1", costUsd: 1 });
+});
+
+test("retry: from build with a now-valid saved result skips the agent", () => {
+  const s = setup({ agentText: "not json" });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  expect(loadTaskRecord("t", rec.runId, s.home).state).toBe("stopped");
+  writeFileSync(join(rec.runDir, "agent.json"), JSON.stringify({ result: result() }));
+  s.deps.agent = () => {
+    throw new Error("agent must not run");
+  };
+  const out = advance(retry(loadTaskRecord("t", rec.runId, s.home), s.target, s.home, s.deps), s.target, s.home, s.deps);
+  expect(out).toMatchObject({ state: "done", summary: "did it" });
+});
+
+test("retry: refuses a Task that is not stopped, or whose worktree is gone", () => {
+  const s = setup({ agentText: result() });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(() => retry(rec, s.target, s.home, s.deps)).toThrow("not stopped");
+  advance(rec, s.target, s.home, s.deps); // delivered: the worktree is removed
+  const done = loadTaskRecord("t", rec.runId, s.home);
+  expect(() => retry(done, s.target, s.home, s.deps)).toThrow("not stopped");
+  expect(() => retry({ ...done, state: "stopped" }, s.target, s.home, s.deps)).toThrow("worktree is gone");
 });
 
 test("ping: waiting, done and stopped ping with target, title, state and the link; PR beats the ticket URL", async () => {
