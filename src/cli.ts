@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTarget } from "./config.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
-import { advance, findReply, flushPings, resume, retry, start, watchRound } from "./run.ts";
+import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound } from "./run.ts";
 import { loadTaskRecord, statusLines } from "./task.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -83,6 +83,7 @@ if (command === "watch") {
   // Ctrl+C quits at once while sleeping; mid-round it lets the current resume finish first.
   let stopped = false;
   let inRound = false;
+  let idleRounds = 0;
   process.on("SIGINT", () => {
     if (!inRound) process.exit(0);
     stopped = true;
@@ -92,7 +93,8 @@ if (command === "watch") {
     const round = watchRound(targetName, target);
     console.log(round.line);
     inRound = false;
-    if (words.includes("--once") || (words.includes("--until-idle") && round.idle)) break;
+    idleRounds = round.idle ? idleRounds + 1 : 0;
+    if (words.includes("--once") || (words.includes("--until-idle") && shouldStopWatching(idleRounds))) break;
     if (!stopped) await new Promise((r) => setTimeout(r, every * 60_000));
   }
   await flushPings();

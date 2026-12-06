@@ -7,7 +7,7 @@ import type { AgentRun } from "./agent.ts";
 import { loadTarget, type Target } from "./config.ts";
 import { git } from "./git.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
-import { advance, findReply, flushPings, resume, retry, start, watchRound, type Deps } from "./run.ts";
+import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
 beforeAll(() => {
@@ -419,6 +419,12 @@ test("interrupted: a record with a dead pid is stopped and stops blocking pickup
   expect(saved.state).toBe("stopped");
   expect(saved.reason).toContain("interrupted");
   expect(saved.pid).toBeUndefined();
+});
+
+test("watch --until-idle: one idle round does not stop, two in a row do", () => {
+  expect(shouldStopWatching(0)).toBe(false);
+  expect(shouldStopWatching(1)).toBe(false);
+  expect(shouldStopWatching(2)).toBe(true);
 });
 
 test("watch --until-idle: a round that did nothing is idle, a pickup round is not", () => {
