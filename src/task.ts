@@ -29,6 +29,10 @@ const TaskRecord = z.object({
   plan: z.boolean().optional(),
   costUsd: z.number(),
   pr: z.string().optional(),
+  /** The PR was merged by lightsout (ADR 0012). */
+  merged: z.boolean().optional(),
+  /** Why the merge failed; the PR stays open. */
+  mergeError: z.string().optional(),
   reason: z.string().optional(),
   summary: z.string().optional(),
   /** The sealed test files kept in `<run folder>/sealed/`, with their hashes. */

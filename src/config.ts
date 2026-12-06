@@ -14,6 +14,8 @@ const Target = z.object({
   planGate: z.boolean().default(false),
   // Sealed acceptance tests, written before the build by a separate agent; `run` has a {files} placeholder.
   sealed: z.object({ run: z.string(), instructions: z.string().optional() }).optional(),
+  // Merge the PR itself when sealed tests passed (ADR 0012). GitHub only; Azure PRs stay drafts.
+  merge: z.boolean().default(false),
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),

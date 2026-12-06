@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { runAgent } from "./agent.ts";
 import type { Target } from "./config.ts";
-import { deliver, prBody } from "./delivery.ts";
+import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
@@ -109,8 +109,8 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState };
-const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState };
+const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
 
 const inFlight = new Set<Promise<void>>();
 /** Wait for pings still on their way. The CLI calls this once before it exits; the run flow never does. */
@@ -420,6 +420,15 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       }
       // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
       if (outcome === "committed") removed = removeWorktree(target.path, worktree);
+      // Merge only with sealed tests that passed in verify (else the Task would not be here); after the worktree is gone, so --delete-branch can drop the local branch. Azure PRs stay drafts.
+      if (target.merge && rec.pr && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr)) {
+        try {
+          deps.merge(target.path, rec.pr);
+          rec.merged = true;
+        } catch (e) {
+          rec.mergeError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+        }
+      }
       setState(rec, "done", o);
     } else {
       outcome = stop(`cannot advance from ${rec.state}`);
@@ -427,7 +436,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   }
 
   const task = rec.task;
-  const line = { at: new Date().toISOString(), target: rec.target, task: task.title, taskId: task.id, branch: rec.branch, outcome, reason: rec.reason ?? "", pr: rec.pr, summary: rec.summary, assumptions: allAssumptions(rec), costUsd: rec.costUsd, run: runDir, worktree: removed ? undefined : worktree, commentError: rec.commentError };
+  const line = { at: new Date().toISOString(), target: rec.target, task: task.title, taskId: task.id, branch: rec.branch, outcome, reason: rec.reason ?? "", pr: rec.pr, merged: rec.merged, mergeError: rec.mergeError, summary: rec.summary, assumptions: allAssumptions(rec), costUsd: rec.costUsd, run: runDir, worktree: removed ? undefined : worktree, commentError: rec.commentError };
   appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(line)}\n`);
   return Object.assign(rec, { outcome });
 }

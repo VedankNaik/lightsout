@@ -18,6 +18,10 @@ pnpm lightsout run <name> "<task text>"
 
 Optionally put environment variables in a `.env` at the repo root. `pnpm typecheck` and `pnpm test` check lightsout itself.
 
+## Auto-merge
+
+With `"merge": true` on a Target, a Task that has sealed tests which passed gets its draft PR marked ready and merged by lightsout ([ADR 0012](docs/adr/0012-auto-merge-after-sealed-tests.md)). Any other Task stays a draft PR. A failed merge leaves the Task `done` with the PR open and `mergeError` on its record. Azure Repos Targets are not merged yet: their PR stays a draft even with `merge: true`.
+
 ## Pings
 
 When a Task moves to `waiting`, `done` or `stopped`, lightsout sends "`<target>: <task title> is <state>`" plus the PR or ticket link (no question text, no code) to every channel in the Target's `notify` list. Pings go out in the background; a failed one is recorded as `pingError` on the Task record and never stops it.

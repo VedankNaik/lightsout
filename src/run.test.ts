@@ -38,6 +38,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
       if (o.deliverFails) throw new Error("push rejected");
       return "https://x/pr/1";
     },
+    merge: () => {},
     post: (_cwd, _source, text, id) => {
       posts.push({ text, id });
       return id ?? "99";
@@ -48,7 +49,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     issues: () => [],
     issueState: () => "CLOSED",
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
 }
 
@@ -507,6 +508,48 @@ test("verify: sealed tests that pass are committed and reported", () => {
   expect(s.bodies[0]).toContain("## Sealed tests");
   expect(s.bodies[0]).toContain("`x.test.js`");
   expect(s.prompts).toEqual([]);
+});
+
+function mergeSetup(o: { merge: boolean; sealed: boolean; fails?: boolean }) {
+  const s = verifySetup(needsFix);
+  s.deps.agent = ((inner) => (opts) => {
+    if (!opts.prompt.includes("acceptance tests")) writeFileSync(join(opts.cwd, "fix.txt"), "f");
+    return inner(opts);
+  })(s.deps.agent);
+  if (!o.sealed) s.target = { ...s.target, sealed: undefined };
+  s.target = { ...s.target, merge: o.merge };
+  const merges: string[] = [];
+  s.deps.merge = (_repo, url) => {
+    merges.push(url);
+    if (o.fails) throw new Error("not mergeable");
+  };
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.source = "github:5";
+  const out = advance(rec, s.target, s.home, s.deps);
+  return { ...s, merges, out };
+}
+
+test("merge: merges after passing sealed tests and says so", () => {
+  const s = mergeSetup({ merge: true, sealed: true });
+  expect(s.merges).toEqual(["https://x/pr/1"]);
+  expect(s.out.merged).toBe(true);
+  expect(s.posts.at(-1)!.text).toContain("merged");
+  expect(JSON.parse(readFileSync(join(s.home, "ledger.jsonl"), "utf8").trim().split("\n").at(-1)!).merged).toBe(true);
+});
+
+test("merge: no merge without sealed tests or with merge false", () => {
+  for (const o of [{ merge: true, sealed: false }, { merge: false, sealed: true }]) {
+    const s = mergeSetup(o);
+    expect(s.merges).toEqual([]);
+    expect(s.out.state).toBe("done");
+    expect(s.out.merged).toBeUndefined();
+  }
+});
+
+test("merge: a failing merge leaves the Task done with mergeError", () => {
+  const s = mergeSetup({ merge: true, sealed: true, fails: true });
+  expect(s.out).toMatchObject({ state: "done", pr: "https://x/pr/1", mergeError: "not mergeable" });
+  expect(s.out.merged).toBeUndefined();
 });
 
 test("verify: a changed sealed file stops the Task", () => {

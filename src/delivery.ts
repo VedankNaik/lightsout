@@ -23,6 +23,11 @@ export const azurePrUrl = (json: string): string => {
   return `${pr.repository.webUrl}/pullrequest/${pr.pullRequestId}`;
 };
 
+/** Mark a draft GitHub PR ready and merge it, deleting the branch. Throws on failure. */
+export function mergePr(repo: string, url: string): void {
+  for (const args of [["pr", "ready", url], ["pr", "merge", url, "--merge", "--delete-branch"]]) execFileSync("gh", args, { cwd: repo, encoding: "utf8", stdio: "pipe" });
+}
+
 /** Push the branch (`branch`, `pr`) and open a draft PR (`pr`). Returns the PR URL, if any; throws on failure. */
 export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktree: string; branch: string; base: string; task: string; body: string; workItem?: string }): string | undefined {
   git(opts.worktree, ["push", "-u", "origin", opts.branch]);

@@ -19,7 +19,7 @@ export type Io = { fetch: typeof fetch; run: (file: string, args: string[]) => P
 const realIo: Io = { fetch: (...a) => fetch(...a), run: promisify(execFile) };
 
 /** "<target>: <title> is <state>", then the link if there is one. No question text, no code. */
-export const pingText = (rec: TaskRecord, state: State, link?: string) => `${rec.target}: ${rec.task.title} is ${state}${link ? `\n${link}` : ""}`;
+export const pingText = (rec: TaskRecord, state: State, link?: string) => `${rec.target}: ${rec.task.title} is ${state}${rec.merged ? ", merged" : ""}${link ? `\n${link}` : ""}`;
 
 const need = (kind: string, name: string, env: NodeJS.ProcessEnv) => {
   const v = env[name];
