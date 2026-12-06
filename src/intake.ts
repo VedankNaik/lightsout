@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { z } from "zod";
 
-export type Task = { id: string; title: string; body: string; source: string };
+/** `url` is the ticket's link; text and file Tasks have none. */
+export type Task = { id: string; title: string; body: string; source: string; url?: string };
 
-const Issue = z.object({ number: z.number(), title: z.string(), body: z.string().nullable() });
+const Issue = z.object({ number: z.number(), title: z.string(), body: z.string().nullable(), url: z.string().optional() });
 
 const WorkItem = z.object({
+  _links: z.object({ html: z.object({ href: z.string() }).optional() }).optional(),
   fields: z.object({
     "System.Title": z.string(),
     "System.Description": z.string().nullish(),
@@ -50,10 +52,11 @@ export function htmlToText(html: string): string {
 
 /** Build a Task from the JSON of `az boards work-item show`. */
 export function parseWorkItem(json: string, id: string): Task {
-  const f = WorkItem.parse(JSON.parse(json)).fields;
+  const wi = WorkItem.parse(JSON.parse(json));
+  const f = wi.fields;
   const parts = [f["System.Description"], f["Microsoft.VSTS.Common.AcceptanceCriteria"]].filter((h): h is string => !!h).map(htmlToText).filter(Boolean);
   const title = f["System.Title"];
-  return { id: `workitem-${id}`, title, body: [`# ${title}`, ...parts].join("\n\n"), source: `azure-boards:${id}` };
+  return { id: `workitem-${id}`, title, body: [`# ${title}`, ...parts].join("\n\n"), source: `azure-boards:${id}`, url: wi._links?.html?.href ?? `azure-boards:${id}` };
 }
 
 /** Turn the CLI task argument into a Task. `cwd` is the Target, where `gh` or `az` finds the repo. */
@@ -71,9 +74,9 @@ export function loadTask(intake: "text" | "file" | "github" | "azure-boards", re
   }
   const n = /^#?(\d+)$/.exec(ref.trim())?.[1];
   if (!n) throw new Error(`not an issue number: ${ref}`);
-  const out = execFileSync("gh", ["issue", "view", n, "--json", "number,title,body"], { cwd, encoding: "utf8", stdio: "pipe" });
+  const out = execFileSync("gh", ["issue", "view", n, "--json", "number,title,body,url"], { cwd, encoding: "utf8", stdio: "pipe" });
   const issue = Issue.parse(JSON.parse(out));
-  return { id: `issue-${issue.number}`, title: issue.title, body: `# ${issue.title}\n\n${issue.body ?? ""}`, source: `github:${issue.number}` };
+  return { id: `issue-${issue.number}`, title: issue.title, body: `# ${issue.title}\n\n${issue.body ?? ""}`, source: `github:${issue.number}`, url: issue.url };
 }
 
 /** The issue number of a github Task, if it is one. */

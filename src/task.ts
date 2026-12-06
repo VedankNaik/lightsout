@@ -10,7 +10,7 @@ export type State = (typeof STATES)[number];
 const TaskRecord = z.object({
   target: z.string(),
   runId: z.string(),
-  task: z.object({ id: z.string(), title: z.string(), body: z.string(), source: z.string() }),
+  task: z.object({ id: z.string(), title: z.string(), body: z.string(), source: z.string(), url: z.string().optional() }),
   state: z.enum(STATES),
   branch: z.string(),
   worktree: z.string(),
@@ -34,6 +34,8 @@ const TaskRecord = z.object({
   assumptions: z.array(Assumption).optional(),
   statusCommentId: z.string().optional(),
   commentError: z.string().optional(),
+  /** Why the last ping failed on some channel. */
+  pingError: z.string().optional(),
   history: z.array(z.object({ state: z.enum(STATES), at: z.string() })),
 });
 export type TaskRecord = z.infer<typeof TaskRecord>;

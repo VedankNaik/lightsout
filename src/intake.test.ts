@@ -41,6 +41,13 @@ test("parseWorkItem: title, description plus acceptance criteria, source", () =>
   expect(parseWorkItem(JSON.stringify({ fields: { "System.Title": "T" } }), "8").body).toBe("# T");
 });
 
+test("parseWorkItem: url from _links.html.href, else the id; text and file Tasks have none", () => {
+  const withLink = JSON.stringify({ _links: { html: { href: "https://dev.azure.com/o/p/_workitems/edit/7" } }, fields: { "System.Title": "T" } });
+  expect(parseWorkItem(withLink, "7").url).toBe("https://dev.azure.com/o/p/_workitems/edit/7");
+  expect(parseWorkItem(JSON.stringify({ fields: { "System.Title": "T" } }), "8").url).toBe("azure-boards:8");
+  expect(loadTask("text", "Add a button", ".").url).toBeUndefined();
+});
+
 test("azure-boards: rejects a non-digit id without calling az", () => {
   expect(() => loadTask("azure-boards", "abc", ".")).toThrow("not a work item id");
 });

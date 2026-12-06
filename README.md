@@ -18,6 +18,34 @@ pnpm lightsout run <name> "<task text>"
 
 Optionally put environment variables in a `.env` at the repo root. `pnpm typecheck` and `pnpm test` check lightsout itself.
 
+## Pings
+
+When a Task moves to `waiting`, `done` or `stopped`, lightsout sends "`<target>: <task title> is <state>`" plus the PR or ticket link (no question text, no code) to every channel in the Target's `notify` list. Pings go out in the background; a failed one is recorded as `pingError` on the Task record and never stops it.
+
+`notify` defaults to `[{ "kind": "toast" }]` on Windows and `[]` elsewhere. Each channel takes an optional `on`, the states it fires on (default `["waiting", "done", "stopped"]`). Secrets come only from environment variables (put them in `.env`), never from the Target config; the config names the variable.
+
+```jsonc
+"notify": [
+  // a Windows notification on this machine
+  { "kind": "toast", "on": ["waiting", "stopped"] },
+  // ntfy: POSTs to <server>/<topic>, the link goes in the Click header
+  { "kind": "ntfy", "server": "https://ntfy.sh", "topicEnv": "LIGHTSOUT_NTFY_TOPIC" },
+  // Telegram bot: sendMessage with chat_id and text
+  { "kind": "telegram", "tokenEnv": "LIGHTSOUT_TELEGRAM_TOKEN", "chatEnv": "LIGHTSOUT_TELEGRAM_CHAT" },
+  // any webhook taking { "text": ... }, e.g. a Slack incoming webhook
+  { "kind": "webhook", "urlEnv": "LIGHTSOUT_WEBHOOK_URL" }
+]
+```
+
+| Env var (default name) | Channel | Holds |
+| --- | --- | --- |
+| `LIGHTSOUT_NTFY_TOPIC` | ntfy | the topic (treat it like a password on ntfy.sh) |
+| `LIGHTSOUT_TELEGRAM_TOKEN` | telegram | the bot token |
+| `LIGHTSOUT_TELEGRAM_CHAT` | telegram | the chat id |
+| `LIGHTSOUT_WEBHOOK_URL` | webhook | the webhook URL |
+
+A channel whose variable is not set fails its ping with a message naming the variable.
+
 ## Design
 
 - [v1 spec](docs/specs/2026-12-v1.md)

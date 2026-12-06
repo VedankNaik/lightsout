@@ -6,7 +6,7 @@ import type { AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { git } from "./git.ts";
 import { isApproval, questionComment, repliesAfterQuestion } from "./intake.ts";
-import { advance, findReply, resume, start, watchRound, type Deps } from "./run.ts";
+import { advance, findReply, flushPings, resume, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
 beforeAll(() => {
@@ -42,8 +42,9 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
       return id ?? "99";
     },
     comments: () => [],
+    ping: async () => [],
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
 }
 
@@ -270,6 +271,45 @@ test("advance: a failing Gate stops the Task", () => {
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   advance(rec, s.target, s.home, s.deps);
   expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "stopped", reason: "Gate still failing" });
+});
+
+test("ping: waiting, done and stopped ping with target, title, state and the link; PR beats the ticket URL", async () => {
+  const s = setup({ agentText: result() });
+  const sent: unknown[][] = [];
+  s.deps.ping = async (...a) => (sent.push(a), []);
+  s.target.notify = [{ kind: "toast", on: ["waiting", "done", "stopped"] }];
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.url = "https://gh/issues/5";
+  advance(rec, s.target, s.home, s.deps);
+  expect(sent).toEqual([[s.target.notify, "done", "t: Add a thing is done\nhttps://x/pr/1", "https://x/pr/1"]]);
+
+  const w = setup({ agentText: result({ question: "which db?" }) });
+  const sent2: unknown[][] = [];
+  w.deps.ping = async (...a) => (sent2.push(a), []);
+  const rec2 = start("t", w.target, "Add a thing", w.home, w.deps);
+  rec2.task.url = "https://gh/issues/5";
+  advance(rec2, w.target, w.home, w.deps);
+  expect(sent2.map((a) => a.slice(1))).toEqual([["waiting", "t: Add a thing is waiting\nhttps://gh/issues/5", "https://gh/issues/5"]]);
+  expect(String(sent2[0][2])).not.toContain("which db?");
+
+  const g = setup({ agentText: result(), gateOk: false });
+  const sent3: unknown[][] = [];
+  g.deps.ping = async (...a) => (sent3.push(a), []);
+  advance(start("t", g.target, "Add a thing", g.home, g.deps), g.target, g.home, g.deps);
+  expect(sent3.map((a) => a[1])).toEqual(["stopped"]);
+});
+
+test("ping: a throwing, rejecting or partly failing ping is recorded and never stops the Task", async () => {
+  for (const ping of [(() => { throw new Error("boom"); }) as Deps["ping"], (async () => { throw new Error("boom"); }) as Deps["ping"], (async () => ["ntfy: HTTP 500"]) as Deps["ping"]]) {
+    const s = setup({ agentText: result() });
+    s.deps.ping = ping;
+    const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+    expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+    await flushPings();
+    const saved = loadTaskRecord("t", rec.runId, s.home);
+    expect(saved.state).toBe("done");
+    expect(saved.pingError).toMatch(/boom|ntfy: HTTP 500/);
+  }
 });
 
 test("status: lists Tasks that aren't done with state, age, title and what they wait for", () => {
