@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { Assumption } from "./result.ts";
@@ -34,6 +34,9 @@ const TaskRecord = z.object({
   /** Why the merge failed; the PR stays open. */
   mergeError: z.string().optional(),
   reason: z.string().optional(),
+  /** The process working on the Task, while it is in an active state. */
+  pid: z.number().optional(),
+  host: z.string().optional(),
   summary: z.string().optional(),
   /** The sealed test files kept in `<run folder>/sealed/`, with their hashes. */
   sealed: z.array(z.object({ path: z.string(), sha256: z.string() })).optional(),
@@ -71,10 +74,32 @@ export function listTasks(target?: string, home = defaultHome()): TaskRecord[] {
     .sort((a, b) => a.runId.localeCompare(b.runId));
 }
 
+/** Move active records whose process ended (no pid, or pid not alive on this host) to `stopped`. A record from another host is left alone. No ticket comment or ping. */
+export function stopInterrupted(target?: string, home = defaultHome()): void {
+  for (const r of listTasks(target, home)) {
+    if (r.state === "waiting" || r.state === "done" || r.state === "stopped") continue;
+    if (r.pid !== undefined && r.host !== hostname()) continue;
+    if (r.pid !== undefined) {
+      try {
+        process.kill(r.pid, 0);
+        continue;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ESRCH") continue; // EPERM: alive, owned by someone else
+      }
+    }
+    r.state = "stopped";
+    r.reason = "interrupted: lightsout's process ended mid-run; use retry";
+    r.pid = r.host = undefined;
+    r.history.push({ state: "stopped", at: new Date().toISOString() });
+    saveTask(r, home);
+  }
+}
+
 const ago = (ms: number) => (ms < 3_600_000 ? `${Math.max(0, Math.floor(ms / 60_000))}m` : ms < 86_400_000 ? `${Math.floor(ms / 3_600_000)}h` : `${Math.floor(ms / 86_400_000)}d`);
 
 /** One line per Task that isn't done: target, run id, state, age, title, what it waits for. */
 export function statusLines(target?: string, home = defaultHome(), now = Date.now()): string[] {
+  stopInterrupted(target, home);
   return listTasks(target, home)
     .filter((r) => r.state !== "done")
     .map((r) => {

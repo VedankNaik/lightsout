@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import { runAgent } from "./agent.ts";
@@ -11,7 +11,7 @@ import { git } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { ping, pingText } from "./notify.ts";
 import { parseResult } from "./result.ts";
-import { allAssumptions, listTasks, saveTask, type State, type TaskRecord } from "./task.ts";
+import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
 export type Outcome = "committed" | "no-changes" | "failed" | "stopped" | "waiting";
@@ -138,6 +138,9 @@ function sendPing(rec: TaskRecord, state: State, o: { home: string; target: Targ
 /** Move to a state, save the record, and keep the ticket's status comment current. A failed comment is recorded, never fatal. */
 function setState(rec: TaskRecord, state: State, o: { home: string; target: Target; deps: Deps }, patch: Partial<TaskRecord> = {}) {
   Object.assign(rec, patch, { state });
+  const active = state !== "waiting" && state !== "done" && state !== "stopped";
+  rec.pid = active ? process.pid : undefined;
+  rec.host = active ? hostname() : undefined;
   rec.history.push({ state, at: new Date().toISOString() });
   if (/^(github|azure-boards):/.test(rec.task.source)) {
     try {
@@ -202,6 +205,7 @@ export function retry(rec: TaskRecord, target: Target, home = join(homedir(), ".
 
 /** One watch round: resume every waiting Task of the target that has a reply, one at a time. A Task that errors is skipped, never fatal. Then, if the target has `pickup`, start the next ready tickets. Returns the round's line and whether it was idle. */
 export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date()): { line: string; idle: boolean } {
+  stopInterrupted(targetName, home);
   const waiting = listTasks(targetName, home).filter((r) => r.state === "waiting");
   const resumed: string[] = [];
   for (const rec of waiting) {
