@@ -5,7 +5,7 @@ import { beforeAll, expect, test } from "vitest";
 import type { AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { git } from "./git.ts";
-import { isApproval, repliesAfterQuestion } from "./intake.ts";
+import { isApproval, questionComment, repliesAfterQuestion } from "./intake.ts";
 import { advance, findReply, resume, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
@@ -43,7 +43,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     },
     comments: () => [],
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
 }
 
@@ -66,7 +66,7 @@ test("advance: a question waits, posts its own marked comment, and a failing com
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   rec.task.source = "github:5";
   advance(rec, s.target, s.home, s.deps);
-  expect(s.posts.at(-1)!.text).toBe("lightsout has a question:\n\nwhich db?\n\n<!-- lightsout -->");
+  expect(s.posts.at(-1)!.text).toBe("lightsout has a question:\n\nwhich db?\n\nRisk: high\n\n<!-- lightsout -->");
   expect(s.posts.at(-1)!.id).toBeUndefined();
 
   const f = setup({ agentText: result({ question: "which db?" }) });
@@ -134,6 +134,87 @@ test("watch: a round resumes the waiting Task with a reply, leaves the other, an
   expect(line).toBe(`[09:08:07] waiting 2, resumed ${a.runId}`);
   expect(loadTaskRecord("t", a.runId, s.home).state).toBe("done");
   expect(loadTaskRecord("t", b.runId, s.home).state).toBe("waiting");
+});
+
+function waitingOn(question: object | string, source = "github:1") {
+  const s = setup({ agentText: result({ question }) });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.source = source;
+  advance(rec, s.target, s.home, s.deps);
+  const waitedSince = Date.parse(loadTaskRecord("t", rec.runId, s.home).history.at(-1)!.at);
+  const later = new Date(waitedSince + 9 * 3_600_000); // past the 8 hour timeout
+  s.deps.comments = () => ["q <!-- lightsout -->"];
+  return { s, rec, later, early: new Date(waitedSince + 3_600_000) };
+}
+
+test("watch timeout: low risk with a default resumes, records the Assumption and comments; it reaches the PR body", () => {
+  const { s, rec, later } = waitingOn({ text: "which db?", risk: "low", default: "sqlite" });
+  const prompts: string[] = [];
+  s.deps.agent = (opts) => {
+    prompts.push(opts.prompt);
+    return agentRun(result({ assumptions: [{ point: "p", assumed: "a", why: "w", risk: "low" }] }));
+  };
+  const bodies: string[] = [];
+  s.deps.deliver = ((...args: unknown[]) => {
+    bodies.push(JSON.stringify(args));
+    return "https://x/pr/1";
+  }) as Deps["deliver"];
+  expect(watchRound("t", s.target, s.home, s.deps, later)).toContain(`resumed ${rec.runId}`);
+  expect(prompts[0]).toContain("No answer within 8 hours. Go ahead with your recommended default: sqlite.");
+  const saved = loadTaskRecord("t", rec.runId, s.home);
+  expect(saved.state).toBe("done");
+  expect(saved.lightsoutAssumptions).toEqual([{ point: "which db?", assumed: "sqlite", why: "no answer within 8 hours", risk: "low" }]);
+  expect(saved.assumptions).toHaveLength(1);
+  expect(s.posts.some((p) => p.text.includes("going ahead with the recommended default: sqlite"))).toBe(true);
+  expect(bodies[0]).toContain("no answer within 8 hours");
+});
+
+test("watch timeout: high risk posts one blocked comment across two rounds and stays waiting", () => {
+  for (const q of [{ text: "which db?", risk: "high", default: "sqlite" }, "which db?", { text: "which db?", risk: "low" }]) {
+    const { s, rec, later } = waitingOn(q);
+    const before = s.posts.length;
+    watchRound("t", s.target, s.home, s.deps, later);
+    watchRound("t", s.target, s.home, s.deps, later);
+    expect(s.posts).toHaveLength(before + 1);
+    expect(s.posts.at(-1)!.text).toContain("blocked until someone answers");
+    expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "waiting", blockedPosted: true });
+  }
+});
+
+test("watch timeout: a plan never times out", () => {
+  const s = setup({ agentText: result() });
+  s.target.planGate = true;
+  s.deps.agent = () => agentRun("the plan");
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.source = "github:1";
+  advance(rec, s.target, s.home, s.deps);
+  const before = s.posts.length;
+  s.deps.comments = () => ["plan <!-- lightsout -->"];
+  watchRound("t", s.target, s.home, s.deps, new Date(Date.now() + 100 * 3_600_000));
+  expect(s.posts).toHaveLength(before);
+  expect(loadTaskRecord("t", rec.runId, s.home).state).toBe("waiting");
+});
+
+test("watch timeout: a reply before the timeout wins, and before the timeout nothing happens", () => {
+  const { s, rec, early } = waitingOn({ text: "which db?", risk: "low", default: "sqlite" });
+  const before = s.posts.length;
+  watchRound("t", s.target, s.home, s.deps, early);
+  expect(s.posts).toHaveLength(before);
+  expect(loadTaskRecord("t", rec.runId, s.home).state).toBe("waiting");
+  const prompts: string[] = [];
+  s.deps.agent = (opts) => {
+    prompts.push(opts.prompt);
+    return agentRun(result());
+  };
+  s.deps.comments = () => ["q <!-- lightsout -->", "use postgres"];
+  watchRound("t", s.target, s.home, s.deps, new Date(early.getTime() + 20 * 3_600_000));
+  expect(prompts[0]).toContain("use postgres");
+  expect(prompts[0]).not.toContain("No answer within");
+  expect(loadTaskRecord("t", rec.runId, s.home).lightsoutAssumptions).toBeUndefined();
+});
+
+test("question comment shows risk and default", () => {
+  expect(questionComment({ text: "q?", risk: "low", default: "yes" })).toBe("lightsout has a question:\n\nq?\n\nRisk: low\nRecommended default: yes\n\n<!-- lightsout -->");
 });
 
 test("isApproval: approval words alone, near misses don't count", () => {

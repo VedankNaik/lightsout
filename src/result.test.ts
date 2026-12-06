@@ -23,4 +23,12 @@ test("a set question is a reason to stop and keeps the result", () => {
   const r = parseResult(JSON.stringify({ ...ok, question: "which db?" }));
   expect(r.reason).toBe("agent asked: which db?");
   expect(r.result?.summary).toBe("did it");
+  expect(r.result?.question).toEqual({ text: "which db?", risk: "high", default: undefined });
+});
+
+test("question shapes: object with risk and default, low risk without default counts as high", () => {
+  expect(parseResult(JSON.stringify({ ...ok, question: { text: "q", risk: "low", default: "sqlite" } })).result?.question).toEqual({ text: "q", risk: "low", default: "sqlite" });
+  expect(parseResult(JSON.stringify({ ...ok, question: { text: "q", risk: "high", default: "x" } })).result?.question?.risk).toBe("high");
+  expect(parseResult(JSON.stringify({ ...ok, question: { text: "q", risk: "low" } })).result?.question).toMatchObject({ text: "q", risk: "high" });
+  expect(parseResult(JSON.stringify({ ...ok, question: { text: "q" } })).reason).toMatch(/invalid result/);
 });

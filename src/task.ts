@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { Assumption } from "./result.ts";
 
 export const STATES = ["intake", "plan", "build", "verify", "ship", "waiting", "done", "stopped"] as const;
 export type State = (typeof STATES)[number];
@@ -17,7 +18,11 @@ const TaskRecord = z.object({
   base: z.string(),
   runDir: z.string(),
   sessionId: z.string().optional(),
-  waitingFor: z.object({ kind: z.enum(["question", "plan"]), text: z.string() }).optional(),
+  waitingFor: z.object({ kind: z.enum(["question", "plan"]), text: z.string(), risk: z.enum(["low", "high"]).optional(), default: z.string().optional() }).optional(),
+  /** The "blocked until someone answers" comment was posted for the current question. */
+  blockedPosted: z.boolean().optional(),
+  /** Assumptions lightsout made itself (a timed-out question); merged with the agent's on delivery. */
+  lightsoutAssumptions: z.array(Assumption).optional(),
   /** A reply to hand the resumed agent session on the next build. */
   reply: z.string().optional(),
   /** `run --no-plan`: skip the plan gate for this Task. */
@@ -26,12 +31,15 @@ const TaskRecord = z.object({
   pr: z.string().optional(),
   reason: z.string().optional(),
   summary: z.string().optional(),
-  assumptions: z.array(z.object({ point: z.string(), assumed: z.string(), why: z.string(), risk: z.enum(["low", "high"]) })).optional(),
+  assumptions: z.array(Assumption).optional(),
   statusCommentId: z.string().optional(),
   commentError: z.string().optional(),
   history: z.array(z.object({ state: z.enum(STATES), at: z.string() })),
 });
 export type TaskRecord = z.infer<typeof TaskRecord>;
+
+/** The agent's assumptions plus the ones lightsout made. */
+export const allAssumptions = (r: TaskRecord) => [...(r.assumptions ?? []), ...(r.lightsoutAssumptions ?? [])];
 
 export const defaultHome = () => join(homedir(), ".lightsout");
 const dirOf = (home: string, target: string) => join(home, "tasks", target);

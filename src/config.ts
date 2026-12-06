@@ -11,6 +11,7 @@ const Target = z.object({
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),
+  ask: z.object({ timeoutHours: z.number().positive().default(8) }).prefault({}),
   caps: z
     .object({
       maxTurns: z.number().int().positive().default(150),
