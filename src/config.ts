@@ -6,6 +6,8 @@ const Target = z.object({
   path: z.string(),
   base: z.string().default("main"),
   intake: z.enum(["text", "file", "github", "azure-boards"]).default("text"),
+  // A GitHub issue search such as "label:ready-for-agent"; `watch` starts the open issues it finds. Absent: no pickup.
+  pickup: z.string().optional(),
   delivery: z.enum(["commit", "branch", "pr"]).default("commit"),
   instructions: z.string().default(""),
   // Off by default: a Task waits only for a question (ADR 0011).

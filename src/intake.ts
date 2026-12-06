@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+﻿import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -79,6 +79,19 @@ export function loadTask(intake: "text" | "file" | "github" | "azure-boards", re
   return { id: `issue-${issue.number}`, title: issue.title, body: `# ${issue.title}\n\n${issue.body ?? ""}`, source: `github:${issue.number}`, url: issue.url };
 }
 
+/** Open issues matching a GitHub search string. */
+export function listIssues(cwd: string, search: string): { number: number; title: string; body: string }[] {
+  const out = execFileSync("gh", ["issue", "list", "--search", search, "--state", "open", "--json", "number,title,body", "--limit", "100"], { cwd, encoding: "utf8", stdio: "pipe" });
+  return z.array(Issue.pick({ number: true, title: true, body: true })).parse(JSON.parse(out)).map((i) => ({ ...i, body: i.body ?? "" }));
+}
+
+export function issueState(cwd: string, n: number): string {
+  return z.object({ state: z.string() }).parse(JSON.parse(execFileSync("gh", ["issue", "view", String(n), "--json", "state"], { cwd, encoding: "utf8", stdio: "pipe" }))).state;
+}
+
+/** The issue numbers named by `Blocked by #a, #b` lines in a body. */
+export const blockersOf = (body: string): number[] => [...body.matchAll(/blocked by\s+((?:#\d+(?:\s*,\s*)?)+)/gi)].flatMap((m) => [...m[1].matchAll(/\d+/g)].map((x) => Number(x[0])));
+
 /** The issue number of a github Task, if it is one. */
 export const issueOf = (task: Task): string | undefined => /^github:(\d+)$/.exec(task.source)?.[1];
 
@@ -100,7 +113,7 @@ export const planComment = (plan: string): string => `lightsout plan:\n\n${plan}
 /** True when the reply is only an approval word, ignoring case, whitespace and punctuation. */
 export const isApproval = (reply: string): boolean => /^[\s\p{P}]*(approve|approved|lgtm|yes|go|ok)[\s\p{P}]*$/iu.test(reply);
 
-/** The comment bodies of a ticket in order, oldest first. Text and file Tasks have none. Azure bodies are HTML, turned to text unless marked. */
+/** The comment bodies of a ticket in order. Text and file Tasks have none. Azure bodies are HTML, turned to text unless marked. */
 export function fetchComments(cwd: string, source: string): string[] {
   const issue = /^github:(\d+)$/.exec(source)?.[1];
   const item = /^azure-boards:(\d+)$/.exec(source)?.[1];
@@ -144,3 +157,4 @@ export function postStatus(cwd: string, source: string, text: string, id?: strin
   const out = execFileSync("gh", ["api", ...args, "-f", `body=${text}`], { cwd, encoding: "utf8", stdio: "pipe" });
   return String((JSON.parse(out) as { id: number }).id);
 }
+
