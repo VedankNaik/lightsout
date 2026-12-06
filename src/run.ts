@@ -203,6 +203,11 @@ export function retry(rec: TaskRecord, target: Target, home = join(homedir(), ".
   return rec;
 }
 
+/** `watch --until-idle` stops after two idle rounds in a row: GitHub's issue search lags behind new issues, so one empty round can be wrong. */
+export function shouldStopWatching(idleRounds: number): boolean {
+  return idleRounds >= 2;
+}
+
 /** One watch round: resume every waiting Task of the target that has a reply, one at a time. A Task that errors is skipped, never fatal. Then, if the target has `pickup`, start the next ready tickets. Returns the round's line and whether it was idle. */
 export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date()): { line: string; idle: boolean } {
   stopInterrupted(targetName, home);
