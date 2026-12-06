@@ -3,6 +3,7 @@
   "base": "main",
   "intake": "text",
   "delivery": "pr",
+  "merge": false,
   "instructions": "Read CLAUDE.md first.",
   "setup": ["pnpm install"],
   "gate": ["pnpm typecheck", "pnpm test"],

@@ -136,8 +136,8 @@ export function repliesAfterQuestion(bodies: string[]): string[] {
 }
 
 /** The one status comment on a ticket: the state, the PR link or the reason when there is one, then the marker. */
-export function statusComment(state: string, r: { pr?: string; reason?: string } = {}): string {
-  const extra = r.pr ? `\n\n${r.pr}` : r.reason ? `\n\n${r.reason}` : "";
+export function statusComment(state: string, r: { pr?: string; reason?: string; merged?: boolean } = {}): string {
+  const extra = r.pr ? `\n\n${r.merged ? "merged: " : ""}${r.pr}` : r.reason ? `\n\n${r.reason}` : "";
   return `lightsout: **${state}**${extra}\n\n${STATUS_MARK}`;
 }
 
