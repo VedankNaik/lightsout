@@ -59,14 +59,15 @@ if (command === "watch") {
   process.exit(0);
 }
 if (command !== "run" || !targetName || words.length === 0) {
-  console.error('usage: pnpm lightsout run <target> "<task text>" [--no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout watch <target> [--every <minutes>]\n       pnpm lightsout status [<target>]');
+  console.error('usage: pnpm lightsout run <target> "<task text>" [--plan | --no-plan]\n       pnpm lightsout resume <target> <run id> [--reply "<text>"]\n       pnpm lightsout watch <target> [--every <minutes>]\n       pnpm lightsout status [<target>]');
   process.exit(2);
 }
 
 const target = loadTarget(join(root, "targets", `${targetName}.json`));
-const task = words.filter((w) => w !== "--no-plan");
+const task = words.filter((w) => w !== "--no-plan" && w !== "--plan");
 const rec = start(targetName, target, task.join(" "));
-if (task.length < words.length) rec.noPlan = true;
+if (words.includes("--plan")) rec.plan = true;
+if (words.includes("--no-plan")) rec.plan = false;
 const record = advance(rec, target);
 console.log(JSON.stringify(record, null, 2));
 await flushPings();

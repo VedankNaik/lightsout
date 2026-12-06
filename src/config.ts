@@ -8,7 +8,8 @@ const Target = z.object({
   intake: z.enum(["text", "file", "github", "azure-boards"]).default("text"),
   delivery: z.enum(["commit", "branch", "pr"]).default("commit"),
   instructions: z.string().default(""),
-  planGate: z.boolean().default(true),
+  // Off by default: a Task waits only for a question (ADR 0011).
+  planGate: z.boolean().default(false),
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, expect, test } from "vitest";
 import type { AgentRun } from "./agent.ts";
-import type { Target } from "./config.ts";
+import { loadTarget, type Target } from "./config.ts";
 import { git } from "./git.ts";
 import { isApproval, questionComment, repliesAfterQuestion } from "./intake.ts";
 import { advance, findReply, flushPings, resume, start, watchRound, type Deps } from "./run.ts";
@@ -261,9 +261,20 @@ test("plan gate: --no-plan on the Task skips the plan", () => {
   const s = setup({ agentText: result() });
   s.target.planGate = true;
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
-  rec.noPlan = true;
+  rec.plan = false;
   expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
   expect(rec.history.map((h) => h.state)).not.toContain("plan");
+});
+
+test("plan gate: off by default; --plan on the Task turns it on", () => {
+  const s = setup({ agentText: result() });
+  const file = join(mkdtempSync(join(tmpdir(), "cfg-")), "t.json");
+  writeFileSync(file, '{ "path": "x" }');
+  expect(loadTarget(file).planGate).toBe(false);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.plan = true;
+  advance(rec, s.target, s.home, s.deps);
+  expect(rec.history.map((h) => h.state)).toContain("plan");
 });
 
 test("advance: a failing Gate stops the Task", () => {

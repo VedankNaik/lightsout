@@ -25,8 +25,8 @@ const TaskRecord = z.object({
   lightsoutAssumptions: z.array(Assumption).optional(),
   /** A reply to hand the resumed agent session on the next build. */
   reply: z.string().optional(),
-  /** `run --no-plan`: skip the plan gate for this Task. */
-  noPlan: z.boolean().optional(),
+  /** `run --plan` / `--no-plan`: this Task's plan gate, overriding the Target's `planGate`. */
+  plan: z.boolean().optional(),
   costUsd: z.number(),
   pr: z.string().optional(),
   reason: z.string().optional(),

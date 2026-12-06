@@ -178,7 +178,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     if (rec.state === "intake") {
       const setup = runCommands(worktree, target.setup);
       writeFileSync(join(runDir, "setup.log"), setup.output);
-      if (setup.ok) setState(rec, target.planGate && !rec.noPlan ? "plan" : "build", o);
+      if (setup.ok) setState(rec, (rec.plan ?? target.planGate) ? "plan" : "build", o);
       else outcome = stop("setup failed, see setup.log");
     } else if (rec.state === "plan") {
       // Plan mode changes nothing; the agent's last message is the plan (a reply resumes the session for a new one).

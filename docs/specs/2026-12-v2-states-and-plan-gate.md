@@ -26,7 +26,7 @@ Only lightsout moves a Task between states.
 
 ## Commands
 
-- `lightsout run <target> <ref> [--no-plan]` starts a Task. `--no-plan` and the Target's `planGate: false` skip the plan gate. The default is on (ADR 0004).
+- `lightsout run <target> <ref> [--plan | --no-plan]` starts a Task. The plan gate is off unless the Target sets `planGate: true` or the Task is started with `--plan` (ADR 0011, which supersedes ADR 0004's default).
 - `lightsout resume <target> <task id> [--reply "<text>"]` continues a waiting Task with a reply given here or found on the ticket.
 - `lightsout watch <target> [--every <minutes>]` resumes every waiting Task that has a reply on its ticket, checking every 5 minutes by default.
 - `lightsout status [<target>]` lists Tasks that aren't done, with state, age and what they're waiting for.
