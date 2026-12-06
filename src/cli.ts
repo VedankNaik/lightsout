@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTarget } from "./config.ts";
-import { advance, findReply, resume, start, watchRound } from "./run.ts";
+import { advance, findReply, flushPings, resume, start, watchRound } from "./run.ts";
 import { loadTaskRecord, statusLines } from "./task.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,6 +31,7 @@ if (command === "resume") {
   }
   const record = advance(resume(rec, target, text), target);
   console.log(JSON.stringify(record, null, 2));
+  await flushPings();
   process.exit(record.outcome === "failed" ? 1 : 0);
 }
 if (command === "watch") {
@@ -54,6 +55,7 @@ if (command === "watch") {
     inRound = false;
     if (!stopped) await new Promise((r) => setTimeout(r, every * 60_000));
   }
+  await flushPings();
   process.exit(0);
 }
 if (command !== "run" || !targetName || words.length === 0) {
@@ -67,4 +69,5 @@ const rec = start(targetName, target, task.join(" "));
 if (task.length < words.length) rec.noPlan = true;
 const record = advance(rec, target);
 console.log(JSON.stringify(record, null, 2));
+await flushPings();
 process.exit(record.outcome === "failed" ? 1 : 0);

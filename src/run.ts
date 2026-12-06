@@ -7,6 +7,7 @@ import { deliver, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { git } from "./git.ts";
 import { fetchComments, isApproval, issueOf, loadTask, planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
+import { ping, pingText } from "./notify.ts";
 import { parseResult } from "./result.ts";
 import { allAssumptions, listTasks, saveTask, type State, type TaskRecord } from "./task.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
@@ -48,8 +49,31 @@ function removeWorktree(repo: string, worktree: string): boolean {
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; post: typeof postStatus; comments: typeof fetchComments };
-const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, post: postStatus, comments: fetchComments };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping };
+const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, post: postStatus, comments: fetchComments, ping };
+
+const inFlight = new Set<Promise<void>>();
+/** Wait for pings still on their way. The CLI calls this once before it exits; the run flow never does. */
+export const flushPings = () => Promise.race([Promise.allSettled([...inFlight]), new Promise((r) => setTimeout(r, 10_000).unref())]);
+
+/** Ping in the background; a failure is recorded on the record, like a failed comment, and never stops the Task. */
+function sendPing(rec: TaskRecord, state: State, o: { home: string; target: Target; deps: Deps }) {
+  if (state !== "waiting" && state !== "done" && state !== "stopped") return;
+  const fail = (e: unknown) => {
+    rec.pingError = (e as Error).message ?? String(e);
+    saveTask(rec, o.home);
+  };
+  try {
+    const link = rec.pr ?? rec.task.url;
+    const p: Promise<void> = Promise.resolve(o.deps.ping(o.target.notify, state, pingText(rec, state, link), link)).then((errs) => {
+      if (errs?.length) fail(new Error(errs.join("; ")));
+    }, fail);
+    inFlight.add(p);
+    void p.finally(() => inFlight.delete(p));
+  } catch (e) {
+    fail(e);
+  }
+}
 
 /** Move to a state, save the record, and keep the ticket's status comment current. A failed comment is recorded, never fatal. */
 function setState(rec: TaskRecord, state: State, o: { home: string; target: Target; deps: Deps }, patch: Partial<TaskRecord> = {}) {
@@ -62,6 +86,7 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
       rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
     }
   }
+  sendPing(rec, state, o);
   saveTask(rec, o.home);
 }
 

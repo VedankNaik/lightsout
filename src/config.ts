@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { Channel } from "./notify.ts";
 
 const Target = z.object({
   path: z.string(),
@@ -11,6 +12,7 @@ const Target = z.object({
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),
+  notify: z.array(Channel).default(process.platform === "win32" ? [{ kind: "toast", on: ["waiting", "done", "stopped"] }] : []),
   ask: z.object({ timeoutHours: z.number().positive().default(8) }).prefault({}),
   caps: z
     .object({
