@@ -353,9 +353,54 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       rec.costUsd += gate.costUsd;
       writeFileSync(join(runDir, "gate.log"), gate.output);
       if (!gate.ok) { outcome = stop(gate.reason); continue; }
-      if (git(worktree, ["status", "--porcelain"])) {
-        git(worktree, ["add", "-A"]);
-        git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
+      const commitLeft = () => {
+        if (git(worktree, ["status", "--porcelain"])) {
+          git(worktree, ["add", "-A"]);
+          git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
+        }
+      };
+      commitLeft();
+      if (target.sealed && rec.sealed?.length) {
+        const files = rec.sealed.map((f) => f.path);
+        // Copy the sealed files in, check hashes, run them, and take them out again so a repair round can't edit them.
+        const check = () => {
+          for (const f of rec.sealed!) {
+            const dest = join(worktree, f.path);
+            // Sealed files are removed after every check, so anything here is the builder's own file.
+            if (existsSync(dest)) return { ok: false, output: "", reason: `the build has its own file at a sealed test's path: ${f.path}` };
+            mkdirSync(dirname(dest), { recursive: true });
+            copyFileSync(join(runDir, "sealed", f.path), dest);
+            if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
+          }
+          const run = runCommands(worktree, [target.sealed!.run.replaceAll("{files}", files.map((f) => `"${f}"`).join(" "))]);
+          writeFileSync(join(runDir, "sealed.log"), run.output);
+          return { ...run, reason: "" };
+        };
+        const remove = () => files.forEach((f) => rmSync(join(worktree, f), { force: true }));
+        let sealedRun = check();
+        remove();
+        for (let round = 1; !sealedRun.ok && !sealedRun.reason; round++) {
+          if (round > target.caps.repairRounds || !rec.sessionId) { sealedRun.reason = "sealed tests still failing after the repair rounds"; break; }
+          const prompt = `lightsout ran sealed acceptance tests after you finished and they failed. You can't see the tests; fix the code so they pass, commit, and end with the same JSON result as before.\n\n${sealedRun.output.slice(-20_000)}`;
+          const a = deps.agent({ ...agentOpts, prompt, resume: rec.sessionId });
+          rec.costUsd += a.costUsd;
+          if (!a.ok) { sealedRun.reason = `sealed repair round ${round}: ${a.reason}`; break; }
+          rec.sessionId = a.sessionId ?? rec.sessionId;
+          commitLeft();
+          const g = deps.gate({ cwd: worktree, base, gate: target.gate, rounds: 0, sessionId: rec.sessionId, repair: () => a });
+          rec.costUsd += g.costUsd;
+          writeFileSync(join(runDir, "gate.log"), g.output);
+          if (!g.ok) { sealedRun.reason = g.reason; break; }
+          sealedRun = check();
+          remove();
+        }
+        if (!sealedRun.ok) { outcome = stop(sealedRun.reason); continue; }
+        for (const f of files) {
+          mkdirSync(dirname(join(worktree, f)), { recursive: true });
+          copyFileSync(join(runDir, "sealed", f), join(worktree, f));
+        }
+        git(worktree, ["add", "--", ...files]);
+        git(worktree, ["commit", "-q", "-m", "Add sealed acceptance tests", "--", ...files]);
       }
       setState(rec, "ship", o);
     } else if (rec.state === "ship") {
@@ -364,7 +409,8 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       try {
         if (outcome === "committed" && target.delivery !== "commit") {
           const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
-          const body = prBody(rec.summary ?? "", allAssumptions(rec), gateOutput) + (issue ? `\nCloses #${issue}\n` : "");
+          const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
+          const body = prBody(rec.summary ?? "", allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined) +(issue ? `\nCloses #${issue}\n` : "");
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
         }
       } catch (e) {
