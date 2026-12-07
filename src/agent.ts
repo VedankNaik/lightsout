@@ -16,6 +16,23 @@ export type AgentRun = {
   stderr: string;
 };
 
+/** The claude arguments for one Run. A resume doesn't restore the isolation flags, so every call gets them. */
+export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: number; resume?: string; plan?: boolean }): string[] {
+  const args = ["-p", "--output-format", "json", "--model", o.model];
+  if (o.resume) args.push("--resume", o.resume);
+  args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
+  // Nobody is there to answer prompts; lightsout, not the agent, pushes. Skipping permissions would defeat plan mode.
+  // SendMessage and ListAgents: two agents with permissions skipped must not talk to each other.
+  args.push(...(o.plan ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]), "--disallowedTools", "Bash(git push:*)", "SendMessage", "ListAgents");
+  // Builds depend only on the Target: no user settings, CLAUDE.md, plugins, skills or hooks.
+  args.push("--setting-sources", "project,local");
+  // No MCP servers or connectors besides ones we pass; we pass none.
+  args.push("--strict-mcp-config");
+  // Refuse cross-session messages from other agents.
+  args.push("--settings", JSON.stringify({ crossSessionInbound: "refuse" }));
+  return args;
+}
+
 /** One headless Claude Code Run in cwd. The only place lightsout starts an agent. */
 export function runAgent(o: {
   cwd: string;
@@ -29,11 +46,7 @@ export function runAgent(o: {
   /** Plan mode: the agent reads but changes nothing, and its last message is the plan. */
   plan?: boolean;
 }): AgentRun {
-  const args = ["-p", "--output-format", "json", "--model", o.model];
-  if (o.resume) args.push("--resume", o.resume);
-  args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
-  // Nobody is there to answer prompts; lightsout, not the agent, pushes. Skipping permissions would defeat plan mode.
-  args.push(...(o.plan ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]), "--disallowedTools", "Bash(git push:*)");
+  const args = agentArgs(o);
   // The wrapper owns the timer: spawnSync's timeout would kill claude but not the processes it started (dev servers).
   const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), "claude", ...args], {
     cwd: o.cwd,
@@ -43,7 +56,8 @@ export function runAgent(o: {
     // Backstop only: the wrapper should always exit first.
     timeout: o.timeoutMs + 120_000,
     // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
-    env: { ...gitEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" },
+    // The user's own sessions on this Target share the per-repo auto memory; builds must not read or write it.
+    env: { ...gitEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
   });
   const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
   if (r.error) return { ...base, ok: false, reason: r.error.message };
