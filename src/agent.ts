@@ -17,7 +17,7 @@ export type AgentRun = {
 };
 
 /** The claude arguments for one Run. A resume doesn't restore the isolation flags, so every call gets them. */
-export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: number; resume?: string; plan?: boolean }): string[] {
+export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: number; resume?: string; plan?: boolean; jsonSchema?: object }): string[] {
   const args = ["-p", "--output-format", "json", "--model", o.model];
   if (o.resume) args.push("--resume", o.resume);
   args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
@@ -30,6 +30,8 @@ export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: nu
   args.push("--strict-mcp-config");
   // Refuse cross-session messages from other agents.
   args.push("--settings", JSON.stringify({ crossSessionInbound: "refuse" }));
+  // Claude Code validates the final answer against the schema and re-prompts on a mismatch.
+  if (o.jsonSchema) args.push("--json-schema", JSON.stringify(o.jsonSchema));
   return args;
 }
 
@@ -45,6 +47,8 @@ export function runAgent(o: {
   resume?: string;
   /** Plan mode: the agent reads but changes nothing, and its last message is the plan. */
   plan?: boolean;
+  /** JSON Schema of the final answer; leave out when the last message is free text. */
+  jsonSchema?: object;
 }): AgentRun {
   const args = agentArgs(o);
   // The wrapper owns the timer: spawnSync's timeout would kill claude but not the processes it started (dev servers).
@@ -62,13 +66,19 @@ export function runAgent(o: {
   const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
   if (r.error) return { ...base, ok: false, reason: r.error.message };
   if (r.status === TIMEOUT_EXIT) return { ...base, ok: false, reason: `agent timed out after ${o.timeoutMs / 60_000} minutes` };
-  let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string };
+  return { ...base, ...readOutput(r.stdout, r.status) };
+}
+
+/** Read claude's `--output-format json` output. With a schema the validated object is in `structured_output`; its JSON becomes `text`. */
+export function readOutput(stdout: string, status: number | null = 0): Omit<AgentRun, "stdout" | "stderr"> {
+  let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string; structured_output?: unknown };
   try {
-    json = JSON.parse(r.stdout);
+    json = JSON.parse(stdout);
   } catch {
-    return { ...base, ok: false, reason: `exit ${r.status}, no JSON result` };
+    return { costUsd: 0, ok: false, reason: `exit ${status}, no JSON result` };
   }
   const costUsd = json.total_cost_usd ?? 0;
-  if (json.is_error !== false) return { ...base, costUsd, sessionId: json.session_id, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
-  return { ...base, costUsd, sessionId: json.session_id, text: json.result, ok: true, reason: "" };
+  if (json.is_error !== false) return { costUsd, sessionId: json.session_id, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
+  const text = json.structured_output === undefined || json.structured_output === null ? json.result : JSON.stringify(json.structured_output);
+  return { costUsd, sessionId: json.session_id, text, ok: true, reason: "" };
 }

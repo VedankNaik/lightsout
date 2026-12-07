@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { z } from "zod";
 import { runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
@@ -10,7 +9,7 @@ import { gateWithRepairs, runCommands } from "./gate.ts";
 import { fingerprintDiff, git, gitCodeFingerprint } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { ping, pingText } from "./notify.ts";
-import { parseResult } from "./result.ts";
+import { parseResult, resultJsonSchema, SealFiles, sealFilesJsonSchema } from "./result.ts";
 import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
@@ -50,8 +49,6 @@ function removeWorktree(repo: string, worktree: string): boolean {
   }
 }
 
-const SealFiles = z.object({ files: z.array(z.string().min(1)).min(1) });
-
 const sealPrompt = (task: string, instructions: string, sealer: string) => `You are working unattended on one Task in this repository, in a scratch checkout of the code as it is before the Task. Nobody will answer questions.
 
 ## Task
@@ -77,7 +74,7 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
     if (!setup.ok) return "setup failed in the sealed scratch worktree, see sealed.log";
     const prompt = sealPrompt(rec.task.body, target.instructions, sealed.instructions ?? "");
     writeFileSync(join(rec.runDir, "seal-prompt.md"), prompt);
-    const agent = deps.agent({ ...agentOpts, cwd: scratch, prompt }); // a fresh session; its id is not kept
+    const agent = deps.agent({ ...agentOpts, cwd: scratch, prompt, jsonSchema: sealFilesJsonSchema }); // a fresh session; its id is not kept
     writeFileSync(join(rec.runDir, "seal-agent.json"), agent.stdout);
     rec.costUsd += agent.costUsd;
     if (!agent.ok) return agent.reason;
@@ -317,7 +314,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const resume = rec.reply ? rec.sessionId : undefined;
       agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, target.instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
       writeFileSync(join(runDir, "plan-prompt.md"), agentOpts.prompt);
-      const agent = deps.agent({ ...agentOpts, resume, plan: true });
+      const agent = deps.agent({ ...agentOpts, resume, plan: true }); // no schema: the last message is the plan text
       rec.reply = undefined;
       writeFileSync(join(runDir, "plan.json"), agent.stdout);
       rec.costUsd += agent.costUsd;
@@ -337,7 +334,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const resume = rec.reply ? rec.sessionId : undefined;
       agentOpts.prompt = rec.reply && resume ? `${rec.reply}\n${CONTRACT}` : promptFor(rec.task.body, target.instructions);
       writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
-      const agent = deps.agent({ ...agentOpts, resume });
+      const agent = deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema });
       rec.reply = undefined;
       writeFileSync(join(runDir, "agent.json"), agent.stdout);
       writeFileSync(join(runDir, "agent.err"), agent.stderr);
@@ -377,7 +374,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         gate: target.gate,
         rounds: target.caps.repairRounds,
         sessionId: rec.sessionId,
-        repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume })),
+        repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
       });
       rec.costUsd += gate.costUsd;
       writeFileSync(join(runDir, "gate.log"), gate.output);
@@ -411,7 +408,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         for (let round = 1; !sealedRun.ok && !sealedRun.reason; round++) {
           if (round > target.caps.repairRounds || !rec.sessionId) { sealedRun.reason = "sealed tests still failing after the repair rounds"; break; }
           const prompt = `lightsout ran sealed acceptance tests after you finished and they failed. You can't see the tests; fix the code so they pass, commit, and end with the same JSON result as before.\n\n${sealedRun.output.slice(-20_000)}`;
-          const a = keepResult(deps.agent({ ...agentOpts, prompt, resume: rec.sessionId }));
+          const a = keepResult(deps.agent({ ...agentOpts, prompt, resume: rec.sessionId, jsonSchema: resultJsonSchema }));
           rec.costUsd += a.costUsd;
           if (!a.ok) { sealedRun.reason = `sealed repair round ${round}: ${a.reason}`; break; }
           rec.sessionId = a.sessionId ?? rec.sessionId;
