@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, expect, test } from "vitest";
@@ -655,4 +655,10 @@ test("advance: an agent that plants a hook or edits .git/config stops the Task, 
   const cfg = plant((c) => appendFileSync(join(c, "config"), "[alias]\n\tx = !echo\n"));
   expect(cfg.state).toBe("stopped");
   expect(cfg.reason).toContain("config");
+  const planted = join(gitEnv.GIT_CONFIG_VALUE_1, "pre-commit");
+  try {
+    expect(plant(() => writeFileSync(planted, "#!/bin/sh\n")).reason).toContain("pre-commit");
+  } finally {
+    rmSync(planted, { force: true });
+  }
 });

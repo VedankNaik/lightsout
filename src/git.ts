@@ -28,6 +28,8 @@ export function gitCodeFingerprint(cwd: string): Map<string, string> {
   };
   if (existsSync(join(common, "config"))) add(join(common, "config"));
   if (existsSync(join(common, "hooks"))) walk(join(common, "hooks"));
+  // The agent sees this path in its env, so a hook planted here would run in lightsout's own git.
+  walk(noHooks);
   return out;
 }
 
