@@ -31,6 +31,8 @@ const TaskRecord = z.object({
   /** Last `total_cost_usd` seen per agent session; a resumed session reports its running total, so a run's own cost is the difference. */
   sessionCosts: z.record(z.string(), z.number()).optional(),
   pr: z.string().optional(),
+  /** The commit lightsout delivered; auto-merge only merges this one. */
+  head: z.string().optional(),
   /** The PR was merged by lightsout (ADR 0012). */
   merged: z.boolean().optional(),
   /** Why the merge failed; the PR stays open. */
