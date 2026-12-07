@@ -34,7 +34,7 @@ export function draftTarget(path: string): z.input<typeof Target> {
     if (lock) setup = [lock[2]];
     const scripts = (JSON.parse(readFileSync(pkgFile, "utf8")).scripts ?? {}) as Record<string, string>;
     const pm = lock?.[1] ?? "npm";
-    gate = ["typecheck", "lint", "test"].filter((s) => s in scripts).map((s) => `${pm} ${s}`);
+    gate = ["typecheck", "lint", "test"].filter((s) => s in scripts).map((s) => (pm === "npm" ? `npm run ${s}` : `${pm} ${s}`)); // npm runs only built-ins like `test` without `run`
   }
 
   return {
@@ -52,6 +52,7 @@ export function draftTarget(path: string): z.input<typeof Target> {
 
 /** Validates the draft and writes `<targetsDir>/<name>.json`; refuses to overwrite. Returns the file path and its text. */
 export function initTarget(name: string, path: string, targetsDir: string): { file: string; text: string } {
+  if (!/^[\w-]+$/.test(name)) throw new Error(`Target name "${name}" must be letters, digits, - or _`);
   const file = join(targetsDir, `${name}.json`);
   if (existsSync(file)) throw new Error(`${file} already exists`);
   const draft = draftTarget(path);

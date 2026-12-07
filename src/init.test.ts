@@ -39,7 +39,7 @@ test("pnpm repo with typecheck and test scripts, GitHub origin", () => {
 test("npm repo with only a test script, no origin", () => {
   const cwd = repo({ "package-lock.json": "{}", "package.json": JSON.stringify({ scripts: { test: "x" } }) });
   const draft = draftTarget(cwd);
-  expect(draft).toMatchObject({ intake: "text", setup: ["npm ci"], gate: ["npm test"] });
+  expect(draft).toMatchObject({ intake: "text", setup: ["npm ci"], gate: ["npm run test"] });
   expect(Target.safeParse(draft).success).toBe(true);
 });
 
