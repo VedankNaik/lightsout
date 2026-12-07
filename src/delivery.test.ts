@@ -13,7 +13,13 @@ test("prBody with no assumptions says so", () => {
   expect(prBody("s", [], "out")).toContain("None.");
 });
 
-import { azurePrUrl, isAzureRemote } from "./delivery.ts";
+import { azurePrUrl, isAzureRemote, mergeArgs } from "./delivery.ts";
+
+test("mergeArgs pins the merge to the delivered commit", () => {
+  const [, merge] = mergeArgs("https://github.com/a/b/pull/1", "abc123");
+  expect(merge).toEqual(expect.arrayContaining(["--match-head-commit", "abc123"]));
+  expect(merge[merge.indexOf("--match-head-commit") + 1]).toBe("abc123");
+});
 
 test("isAzureRemote picks the host from the remote URL", () => {
   for (const u of ["https://dev.azure.com/org/proj/_git/repo", "https://org@dev.azure.com/org/proj/_git/repo", "git@ssh.dev.azure.com:v3/org/proj/repo", "https://org.visualstudio.com/proj/_git/repo"]) expect(isAzureRemote(u)).toBe(true);

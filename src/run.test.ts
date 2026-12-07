@@ -542,19 +542,23 @@ function mergeSetup(o: { merge: boolean; sealed: boolean; fails?: boolean }) {
   if (!o.sealed) s.target = { ...s.target, sealed: undefined };
   s.target = { ...s.target, merge: o.merge };
   const merges: string[] = [];
-  s.deps.merge = (_repo, url) => {
+  const shas: string[] = [];
+  s.deps.merge = (_repo, url, sha) => {
     merges.push(url);
+    shas.push(sha);
     if (o.fails) throw new Error("not mergeable");
   };
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   rec.task.source = "github:5";
   const out = advance(rec, s.target, s.home, s.deps);
-  return { ...s, merges, out };
+  return { ...s, merges, shas, out };
 }
 
 test("merge: merges after passing sealed tests and says so", () => {
   const s = mergeSetup({ merge: true, sealed: true });
   expect(s.merges).toEqual(["https://x/pr/1"]);
+  expect(s.shas).toEqual([s.out.head]);
+  expect(s.out.head).toMatch(/^[0-9a-f]{40}$/);
   expect(s.out.merged).toBe(true);
   expect(s.posts.at(-1)!.text).toContain("merged");
   expect(JSON.parse(readFileSync(join(s.home, "ledger.jsonl"), "utf8").trim().split("\n").at(-1)!).merged).toBe(true);

@@ -437,6 +437,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
           const body = prBody(rec.summary ?? "", allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined) +(issue ? `\nCloses #${issue}\n` : "");
+          rec.head = git(worktree, ["rev-parse", "HEAD"]).trim();
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
         }
       } catch (e) {
@@ -447,9 +448,9 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
       if (outcome === "committed") removed = removeWorktree(target.path, worktree);
       // Merge only with sealed tests that passed in verify (else the Task would not be here); after the worktree is gone, so --delete-branch can drop the local branch. Azure PRs stay drafts.
-      if (target.merge && rec.pr && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr)) {
+      if (target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr)) {
         try {
-          deps.merge(target.path, rec.pr);
+          deps.merge(target.path, rec.pr, rec.head);
           rec.merged = true;
         } catch (e) {
           rec.mergeError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();

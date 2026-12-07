@@ -23,9 +23,12 @@ export const azurePrUrl = (json: string): string => {
   return `${pr.repository.webUrl}/pullrequest/${pr.pullRequestId}`;
 };
 
-/** Mark a draft GitHub PR ready and merge it, deleting the branch. Throws on failure. */
-export function mergePr(repo: string, url: string): void {
-  for (const args of [["pr", "ready", url], ["pr", "merge", url, "--merge", "--delete-branch"]]) execFileSync("gh", args, { cwd: repo, encoding: "utf8", stdio: "pipe" });
+/** The `gh` calls that ready and merge a PR; the merge is refused if the branch no longer holds `sha`. */
+export const mergeArgs = (url: string, sha: string): string[][] => [["pr", "ready", url], ["pr", "merge", url, "--merge", "--delete-branch", "--match-head-commit", sha]];
+
+/** Mark a draft GitHub PR ready and merge it (only at commit `sha`), deleting the branch. Throws on failure. */
+export function mergePr(repo: string, url: string, sha: string): void {
+  for (const args of mergeArgs(url, sha)) execFileSync("gh", args, { cwd: repo, encoding: "utf8", stdio: "pipe" });
 }
 
 /** Push the branch (`branch`, `pr`) and open a draft PR (`pr`). Returns the PR URL, if any; throws on failure. */
