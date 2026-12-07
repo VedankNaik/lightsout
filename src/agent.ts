@@ -61,7 +61,7 @@ export function runAgent(o: {
     timeout: o.timeoutMs + 120_000,
     // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
     // The user's own sessions on this Target share the per-repo auto memory; builds must not read or write it.
-    env: { ...agentEnv,CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+    env: { ...agentEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
   });
   const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
   if (r.error) return { ...base, ok: false, reason: r.error.message };
