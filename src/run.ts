@@ -446,7 +446,6 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         outcome = stop(`delivery failed: ${(err.stderr || err.message).trim()}`);
         continue;
       }
-      // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
       const canMerge = target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);
       // Risky changes (dependencies, CI, agent instructions, removed tests) get a person's look first; list them before the worktree goes.
       if (canMerge) {
@@ -456,6 +455,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           rec.mergeHeld = `could not list the changed files: ${((e as { stderr?: string }).stderr || (e as Error).message).trim()}`;
         }
       }
+      // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
       if (outcome === "committed") removed = removeWorktree(target.path, worktree);
       // Merge only with sealed tests that passed in verify (else the Task would not be here); after the worktree is gone, so --delete-branch can drop the local branch. Azure PRs stay drafts.
       if (canMerge && !rec.mergeHeld) {
