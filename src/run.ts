@@ -279,10 +279,16 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   // An agent that touches the shared .git config or hooks stops the Task before lightsout runs any git of its own; nothing is undone.
   const inner = deps.agent;
   deps = { ...deps, agent: (opts) => {
-    const before = gitCodeFingerprint(opts.cwd);
-    const total = inner(opts);
-    // `total_cost_usd` of a resumed session is its running total: keep it per session and charge only the difference.
+    // `caps.maxBudgetUsd` covers the whole Task: each call gets what is left. A resumed call's reported cost includes its session so far, so that is added back.
     const prev = (opts.resume && rec.sessionCosts?.[opts.resume]) || 0;
+    const left = target.caps.maxBudgetUsd - rec.costUsd;
+    if (left <= 0) {
+      const retried = rec.history.some((h) => h.state === "stopped") ? "; a retry keeps the cost already spent, so raise caps.maxBudgetUsd to go on" : "";
+      return { stdout: "", stderr: "", costUsd: 0, ok: false, reason: `Task budget of $${target.caps.maxBudgetUsd} used up ($${rec.costUsd} spent)${retried}` };
+    }
+    const before = gitCodeFingerprint(opts.cwd);
+    const total = inner({ ...opts, maxBudgetUsd: left + prev });
+    // `total_cost_usd` of a resumed session is its running total: keep it per session and charge only the difference.
     const run = { ...total, costUsd: Math.max(0, total.costUsd - prev) };
     const session = total.sessionId ?? opts.resume;
     // A run without a total (timeout, spawn error) must not reset the stored one.

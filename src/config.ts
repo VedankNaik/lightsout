@@ -21,6 +21,7 @@ const Target = z.object({
   model: z.string().default("claude-sonnet-5-5"),
   notify: z.array(Channel).default(process.platform === "win32" ? [{ kind: "toast", on: ["waiting", "done", "stopped"] }] : []),
   ask: z.object({ timeoutHours: z.number().positive().default(8) }).prefault({}),
+  // maxBudgetUsd covers the whole Task, all agent calls together; each call gets what is left.
   caps: z
     .object({
       maxTurns: z.number().int().positive().default(150),

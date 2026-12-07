@@ -52,7 +52,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     issues: () => [],
     issueState: () => "CLOSED",
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
 }
 
@@ -626,6 +626,7 @@ function gateRepair(repairText: string) {
 test("cost: a resumed session's running totals count once; a fresh session is not reduced; totals survive save/load", () => {
   const s = setup({ agentText: result() });
   const totals = [1, 3, 4];
+  s.target.caps.maxBudgetUsd = 100;
   s.deps.gate = (o) => ({ ok: true, output: "gate output", costUsd: o.repair("fix", "s1").costUsd + o.repair("fix", "s1").costUsd, reason: "" });
   const first = s.deps.agent;
   s.deps.agent = (opts) => ({ ...(opts.resume ? agentRun(result()) : first(opts)), costUsd: totals.shift()! });
@@ -640,6 +641,34 @@ test("cost: a resumed session's running totals count once; a fresh session is no
   s.deps.gate = () => ({ ok: true, output: "gate output", costUsd: 0, reason: "" });
   advance(fresh, s.target, s.home, s.deps);
   expect(fresh.costUsd).toBe(2);
+});
+
+test("budget: each call gets what is left of the Task cap; a resumed call gets its session's cost added back", () => {
+  const s = setup({ agentText: result() });
+  s.target.caps.maxBudgetUsd = 10;
+  const budgets: number[] = [];
+  s.deps.gate = (o) => { o.repair("fix", "s1"); return { ok: true, output: "gate output", costUsd: 0, reason: "" }; };
+  const first = s.deps.agent;
+  // build reports 2 (session s1); the resumed repair reports the running total 3
+  s.deps.agent = (opts) => (budgets.push(opts.maxBudgetUsd), { ...(opts.resume ? agentRun(result()) : first(opts)), costUsd: opts.resume ? 3 : 2 });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  expect(budgets).toEqual([10, 8 + 2]); // 10 - 2 left, plus the 2 session s1 already spent
+});
+
+test("budget: a Task that has spent its cap stops without calling the agent, and a retry says so", () => {
+  const s = setup({ agentText: result() });
+  s.target.caps.maxBudgetUsd = 2;
+  let calls = 0;
+  const first = s.deps.agent;
+  s.deps.agent = (opts) => (calls++, first(opts));
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.costUsd = 2.5;
+  expect(advance(rec, s.target, s.home, s.deps)).toMatchObject({ state: "stopped", reason: "Task budget of $2 used up ($2.5 spent)" });
+  expect(calls).toBe(0);
+  const again = advance(retry(rec, s.target, s.home, s.deps), s.target, s.home, s.deps);
+  expect(again.reason).toContain("Task budget of $2 used up ($2.5 spent); a retry keeps the cost already spent");
+  expect(calls).toBe(0);
 });
 
 test("verify: a Gate repair round's summary and Assumptions replace the first build's", () => {
