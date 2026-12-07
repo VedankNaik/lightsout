@@ -533,10 +533,10 @@ test("verify: sealed tests that pass are committed and reported", () => {
   expect(s.prompts).toEqual([]);
 });
 
-function mergeSetup(o: { merge: boolean; sealed: boolean; fails?: boolean }) {
-  const s = verifySetup(needsFix);
+function mergeSetup(o: { merge: boolean; sealed: boolean; fails?: boolean; file?: string }) {
+  const s = verifySetup(o.file ? `require("fs").existsSync(${JSON.stringify(o.file)}) || process.exit(1)` : needsFix);
   s.deps.agent = ((inner) => (opts) => {
-    if (!opts.prompt.includes("acceptance tests")) writeFileSync(join(opts.cwd, "fix.txt"), "f");
+    if (!opts.prompt.includes("acceptance tests")) writeFileSync(join(opts.cwd, o.file ?? "fix.txt"), o.file ? "{}" : "f");
     return inner(opts);
   })(s.deps.agent);
   if (!o.sealed) s.target = { ...s.target, sealed: undefined };
@@ -571,6 +571,15 @@ test("merge: no merge without sealed tests or with merge false", () => {
     expect(s.out.state).toBe("done");
     expect(s.out.merged).toBeUndefined();
   }
+});
+
+test("merge: a risky change is delivered but held", () => {
+  const s = mergeSetup({ merge: true, sealed: true, file: "package.json" });
+  expect(s.merges).toEqual([]);
+  expect(s.out).toMatchObject({ state: "done", pr: "https://x/pr/1", mergeHeld: "touches dependencies: package.json" });
+  expect(s.out.merged).toBeUndefined();
+  expect(s.posts.at(-1)!.text).toContain("merge held: touches dependencies: package.json");
+  expect(JSON.parse(readFileSync(join(s.home, "ledger.jsonl"), "utf8").trim().split("\n").at(-1)!).mergeHeld).toBe("touches dependencies: package.json");
 });
 
 test("merge: a failing merge leaves the Task done with mergeError", () => {

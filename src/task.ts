@@ -35,6 +35,8 @@ const TaskRecord = z.object({
   head: z.string().optional(),
   /** The PR was merged by lightsout (ADR 0012). */
   merged: z.boolean().optional(),
+  /** Why auto-merge was held for a person's look; the PR stays a draft. */
+  mergeHeld: z.string().optional(),
   /** Why the merge failed; the PR stays open. */
   mergeError: z.string().optional(),
   reason: z.string().optional(),

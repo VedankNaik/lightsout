@@ -8,6 +8,7 @@ import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { fingerprintDiff, git, gitCodeFingerprint } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
+import { mergeHoldReason, parseNameStatus } from "./hold.ts";
 import { ping, pingText } from "./notify.ts";
 import { parseResult, resultJsonSchema, SealFiles, sealFilesJsonSchema } from "./result.ts";
 import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
@@ -446,11 +447,20 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         continue;
       }
       // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
+      const canMerge = target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);
+      // Risky changes (dependencies, CI, agent instructions, removed tests) get a person's look first; list them before the worktree goes.
+      if (canMerge) {
+        try {
+          rec.mergeHeld = mergeHoldReason(parseNameStatus(git(worktree, ["diff", "--name-status", "-z", "--no-renames", base, rec.head!])));
+        } catch (e) {
+          rec.mergeHeld = `could not list the changed files: ${((e as { stderr?: string }).stderr || (e as Error).message).trim()}`;
+        }
+      }
       if (outcome === "committed") removed = removeWorktree(target.path, worktree);
       // Merge only with sealed tests that passed in verify (else the Task would not be here); after the worktree is gone, so --delete-branch can drop the local branch. Azure PRs stay drafts.
-      if (target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr)) {
+      if (canMerge && !rec.mergeHeld) {
         try {
-          deps.merge(target.path, rec.pr, rec.head);
+          deps.merge(target.path, rec.pr!, rec.head!);
           rec.merged = true;
         } catch (e) {
           rec.mergeError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
@@ -463,7 +473,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   }
 
   const task = rec.task;
-  const line = { at: new Date().toISOString(), target: rec.target, task: task.title, taskId: task.id, branch: rec.branch, outcome, reason: rec.reason ?? "", pr: rec.pr, merged: rec.merged, mergeError: rec.mergeError, summary: rec.summary, assumptions: allAssumptions(rec), costUsd: rec.costUsd, run: runDir, worktree: removed ? undefined : worktree, commentError: rec.commentError };
+  const line = { at: new Date().toISOString(), target: rec.target, task: task.title, taskId: task.id, branch: rec.branch, outcome, reason: rec.reason ?? "", pr: rec.pr, merged: rec.merged, mergeHeld: rec.mergeHeld, mergeError: rec.mergeError, summary: rec.summary, assumptions: allAssumptions(rec), costUsd: rec.costUsd, run: runDir, worktree: removed ? undefined : worktree, commentError: rec.commentError };
   appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(line)}\n`);
   return Object.assign(rec, { outcome });
 }
