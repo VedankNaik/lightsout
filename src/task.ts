@@ -25,6 +25,9 @@ const TaskRecord = z.object({
   lightsoutAssumptions: z.array(Assumption).optional(),
   /** A reply to hand the resumed agent session on the next build. */
   reply: z.string().optional(),
+  /** The plan the person approved and the last question asked, kept so a build can start a fresh session if the old one is gone. */
+  approvedPlan: z.string().optional(),
+  askedQuestion: z.string().optional(),
   /** `run --plan` / `--no-plan`: this Task's plan gate, overriding the Target's `planGate`. */
   plan: z.boolean().optional(),
   costUsd: z.number(),
