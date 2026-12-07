@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+﻿import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { beforeAll, expect, test } from "vitest";
 import type { AgentRun } from "./agent.ts";
 import { loadTarget, type Target } from "./config.ts";
 import { git, gitEnv } from "./git.ts";
+import { resultJsonSchema } from "./result.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
 import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
@@ -681,3 +682,21 @@ test("advance: an agent that plants a hook or edits .git/config stops the Task, 
     rmSync(planted, { force: true });
   }
 });
+
+test("advance: the plan call gets no schema, the build call gets the result schema", () => {
+  const s = setup({ agentText: result() });
+  s.target.planGate = true;
+  const seen: { plan?: boolean; jsonSchema?: object }[] = [];
+  const inner = s.deps.agent;
+  s.deps.agent = (opts) => {
+    seen.push({ plan: opts.plan, jsonSchema: opts.jsonSchema });
+    return opts.plan ? agentRun("the plan") : inner(opts);
+  };
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.source = "github:1";
+  advance(rec, s.target, s.home, s.deps);
+  expect(seen[0]).toEqual({ plan: true, jsonSchema: undefined });
+  advance(resume(rec, s.target, "LGTM", s.home, s.deps), s.target, s.home, s.deps);
+  expect(seen.some((c) => !c.plan && c.jsonSchema === resultJsonSchema)).toBe(true);
+});
+

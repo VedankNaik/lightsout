@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { agentArgs } from "./agent.ts";
+﻿import { expect, test } from "vitest";
+import { agentArgs, readOutput } from "./agent.ts";
 
 const o = { model: "m", maxTurns: 5, maxBudgetUsd: 1 };
 
@@ -19,4 +19,18 @@ test.each([
 test("plan and resume still differ", () => {
   expect(agentArgs({ ...o, plan: true })).toContain("plan");
   expect(agentArgs({ ...o, resume: "sess" })).toEqual(expect.arrayContaining(["--resume", "sess"]));
+});
+
+test("--json-schema only when given a schema", () => {
+  expect(agentArgs(o)).not.toContain("--json-schema");
+  const schema = { type: "object" };
+  const args = agentArgs({ ...o, jsonSchema: schema });
+  expect(args[args.indexOf("--json-schema") + 1]).toBe(JSON.stringify(schema));
+});
+
+test("structured_output becomes the text; result is the fallback", () => {
+  const out = (extra: object) => JSON.stringify({ is_error: false, session_id: "s", total_cost_usd: 1, ...extra });
+  const obj = { summary: "x", assumptions: [] };
+  expect(readOutput(out({ result: "ignored", structured_output: obj })).text).toBe(JSON.stringify(obj));
+  expect(readOutput(out({ result: "plain" })).text).toBe("plain");
 });
