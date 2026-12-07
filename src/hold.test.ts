@@ -1,0 +1,30 @@
+import { expect, test } from "vitest";
+import { mergeHoldReason, parseNameStatus } from "./hold.ts";
+
+const M = (path: string) => ({ status: "M", path });
+
+test("hold: dependencies in any folder", () => {
+  for (const p of ["package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb", "apps/web/package.json"]) expect(mergeHoldReason([M(p)])).toBe(`touches dependencies: ${p}`);
+});
+
+test("hold: CI", () => {
+  for (const p of [".github/workflows/ci.yml", ".azure-pipelines/build.yml", "azure-pipelines.yml", "sub/azure-pipelines.yml"]) expect(mergeHoldReason([M(p)])).toBe(`touches CI: ${p}`);
+});
+
+test("hold: agent instructions", () => {
+  for (const p of ["CLAUDE.md", "AGENTS.md", "pkg/CLAUDE.md", ".claude/settings.json"]) expect(mergeHoldReason([M(p)])).toBe(`touches agent instructions: ${p}`);
+});
+
+test("hold: removed tests only when deleted", () => {
+  for (const p of ["src/a.test.ts", "src/a.spec.js", "test/a.ts", "pkg/tests/b.ts"]) expect(mergeHoldReason([{ status: "D", path: p }])).toBe(`touches removed tests: ${p}`);
+  expect(mergeHoldReason([M("src/a.test.ts"), { status: "A", path: "test/new.ts" }])).toBeUndefined();
+});
+
+test("hold: a clean change and no change merge", () => {
+  expect(mergeHoldReason([M("src/a.ts"), { status: "A", path: "README.md" }, { status: "D", path: "src/old.ts" }])).toBeUndefined();
+  expect(mergeHoldReason([])).toBeUndefined();
+});
+
+test("hold: parses name-status -z output", () => {
+  expect(parseNameStatus("M\0a.ts\0D\0b.test.ts\0")).toEqual([{ status: "M", path: "a.ts" }, { status: "D", path: "b.test.ts" }]);
+});
