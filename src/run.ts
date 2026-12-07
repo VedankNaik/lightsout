@@ -77,7 +77,6 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
     writeFileSync(join(rec.runDir, "seal-prompt.md"), prompt);
     const agent = deps.agent({ ...agentOpts, cwd: scratch, prompt, jsonSchema: sealFilesJsonSchema }); // a fresh session; its id is not kept
     writeFileSync(join(rec.runDir, "seal-agent.json"), agent.stdout);
-    rec.costUsd += agent.costUsd;
     if (!agent.ok) return agent.reason;
     const text = agent.text;
     let files: string[];
@@ -290,6 +289,8 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     const total = inner({ ...opts, maxBudgetUsd: left + prev });
     // `total_cost_usd` of a resumed session is its running total: keep it per session and charge only the difference.
     const run = { ...total, costUsd: Math.max(0, total.costUsd - prev) };
+    // Booked here, per call, so a later call in the same Gate repair loop sees what the earlier ones spent.
+    rec.costUsd += run.costUsd;
     const session = total.sessionId ?? opts.resume;
     // A run without a total (timeout, spawn error) must not reset the stored one.
     if (session && total.costUsd > 0) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
@@ -324,7 +325,6 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const agent = deps.agent({ ...agentOpts, resume, plan: true }); // no schema: the last message is the plan text
       rec.reply = undefined;
       writeFileSync(join(runDir, "plan.json"), agent.stdout);
-      rec.costUsd += agent.costUsd;
       rec.sessionId = agent.sessionId;
       if (!agent.ok) { outcome = stop(agent.reason); continue; }
       const plan = agent.text?.trim();
@@ -345,7 +345,6 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       rec.reply = undefined;
       writeFileSync(join(runDir, "agent.json"), agent.stdout);
       writeFileSync(join(runDir, "agent.err"), agent.stderr);
-      rec.costUsd += agent.costUsd;
       rec.sessionId = agent.sessionId;
       if (!agent.ok) { outcome = stop(agent.reason); continue; }
       const parsed = parseResult(agent.text);
@@ -383,7 +382,6 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         sessionId: rec.sessionId,
         repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
       });
-      rec.costUsd += gate.costUsd;
       writeFileSync(join(runDir, "gate.log"), gate.output);
       if (!gate.ok) { outcome = stop(gate.reason); continue; }
       const commitLeft = () => {
@@ -416,12 +414,10 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           if (round > target.caps.repairRounds || !rec.sessionId) { sealedRun.reason = "sealed tests still failing after the repair rounds"; break; }
           const prompt = `lightsout ran sealed acceptance tests after you finished and they failed. You can't see the tests; fix the code so they pass, commit, and end with the same JSON result as before.\n\n${sealedRun.output.slice(-20_000)}`;
           const a = keepResult(deps.agent({ ...agentOpts, prompt, resume: rec.sessionId, jsonSchema: resultJsonSchema }));
-          rec.costUsd += a.costUsd;
           if (!a.ok) { sealedRun.reason = `sealed repair round ${round}: ${a.reason}`; break; }
           rec.sessionId = a.sessionId ?? rec.sessionId;
           commitLeft();
           const g = deps.gate({ cwd: worktree, base, gate: target.gate, rounds: 0, sessionId: rec.sessionId, repair: () => a });
-          rec.costUsd += g.costUsd;
           writeFileSync(join(runDir, "gate.log"), g.output);
           if (!g.ok) { sealedRun.reason = g.reason; break; }
           sealedRun = check();
