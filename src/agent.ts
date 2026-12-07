@@ -55,6 +55,6 @@ export function runAgent(o: {
     return { ...base, ok: false, reason: `exit ${r.status}, no JSON result` };
   }
   const costUsd = json.total_cost_usd ?? 0;
-  if (json.is_error !== false) return { ...base, costUsd, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
+  if (json.is_error !== false) return { ...base, costUsd, sessionId: json.session_id, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
   return { ...base, costUsd, sessionId: json.session_id, text: json.result, ok: true, reason: "" };
 }

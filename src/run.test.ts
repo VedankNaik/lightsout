@@ -607,6 +607,25 @@ function gateRepair(repairText: string) {
   return { rec, body: bodies[0] };
 }
 
+test("cost: a resumed session's running totals count once; a fresh session is not reduced; totals survive save/load", () => {
+  const s = setup({ agentText: result() });
+  const totals = [1, 3, 4];
+  s.deps.gate = (o) => ({ ok: true, output: "gate output", costUsd: o.repair("fix", "s1").costUsd + o.repair("fix", "s1").costUsd, reason: "" });
+  const first = s.deps.agent;
+  s.deps.agent = (opts) => ({ ...(opts.resume ? agentRun(result()) : first(opts)), costUsd: totals.shift()! });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  expect(rec.costUsd).toBe(4);
+  expect(loadTaskRecord("t", rec.runId, s.home).sessionCosts).toEqual({ s1: 4 });
+  // a fresh session (no resume) is charged in full, whatever other sessions reported
+  const fresh = start("t", s.target, "Other", s.home, s.deps);
+  fresh.sessionCosts = { other: 10 };
+  totals.push(2);
+  s.deps.gate = () => ({ ok: true, output: "gate output", costUsd: 0, reason: "" });
+  advance(fresh, s.target, s.home, s.deps);
+  expect(fresh.costUsd).toBe(2);
+});
+
 test("verify: a Gate repair round's summary and Assumptions replace the first build's", () => {
   const { rec, body } = gateRepair(result({ summary: "second", assumptions: [{ point: "p2", assumed: "a2", why: "w", risk: "high" }] }));
   expect(rec.summary).toBe("second");

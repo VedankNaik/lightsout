@@ -28,6 +28,8 @@ const TaskRecord = z.object({
   /** `run --plan` / `--no-plan`: this Task's plan gate, overriding the Target's `planGate`. */
   plan: z.boolean().optional(),
   costUsd: z.number(),
+  /** Last `total_cost_usd` seen per agent session; a resumed session reports its running total, so a run's own cost is the difference. */
+  sessionCosts: z.record(z.string(), z.number()).optional(),
   pr: z.string().optional(),
   /** The PR was merged by lightsout (ADR 0012). */
   merged: z.boolean().optional(),
