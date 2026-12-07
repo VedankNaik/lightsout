@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, expect, test } from "vitest";
-import type { AgentRun } from "./agent.ts";
+import { execFileSync } from "node:child_process";
+import { beforeAll, expect, test, vi } from "vitest";
+import { agentArgs, type AgentRun } from "./agent.ts";
+import { runCommands } from "./gate.ts";
 import { loadTarget, type Target } from "./config.ts";
-import { git, gitEnv } from "./git.ts";
+import { agentEnv, git, gitEnv } from "./git.ts";
 import { resultJsonSchema } from "./result.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
 import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
@@ -656,6 +658,36 @@ test("gitEnv points core.hooksPath at an empty folder", () => {
   const p = git(dir, ["config", "core.hooksPath"]);
   expect(p).toBe(gitEnv.GIT_CONFIG_VALUE_1);
   expect(existsSync(p)).toBe(true);
+});
+
+test("agentEnv has no GitHub token, an empty gh config folder and no credential helper", async () => {
+  vi.stubEnv("GH_TOKEN", "x");
+  vi.stubEnv("GITHUB_TOKEN", "y");
+  vi.stubEnv("GH_ENTERPRISE_TOKEN", "z");
+  vi.resetModules();
+  const { agentEnv, gitEnv: fresh } = await import("./git.ts");
+  vi.unstubAllEnvs();
+  expect((fresh as NodeJS.ProcessEnv).GH_TOKEN).toBe("x");
+  expect(agentEnv.GH_TOKEN).toBeUndefined();
+  expect(agentEnv.GITHUB_TOKEN).toBeUndefined();
+  expect(agentEnv.GH_ENTERPRISE_TOKEN).toBeUndefined();
+  expect(existsSync(agentEnv.GH_CONFIG_DIR!)).toBe(true);
+  expect(readdirSync(agentEnv.GH_CONFIG_DIR!)).toEqual([]);
+  expect(agentEnv.GIT_TERMINAL_PROMPT).toBe("0");
+  const dir = tmp();
+  git(dir, ["init", "-q"]);
+  expect(execFileSync("git", ["config", "credential.helper"], { cwd: dir, env: agentEnv, encoding: "utf8" }).trim()).toBe("");
+});
+
+test("agentArgs disallows gh and git push", () => {
+  const args = agentArgs({ model: "m", maxTurns: 1, maxBudgetUsd: 1 });
+  expect(args).toContain("Bash(gh:*)");
+  expect(args).toContain("Bash(git push:*)");
+});
+
+test("runCommands runs with agentEnv", () => {
+  const r = runCommands(tmp(), [`node -e "console.log('dir=' + process.env.GH_CONFIG_DIR + ';tok=' + process.env.GH_TOKEN)"`]);
+  expect(r.output).toContain(`dir=${agentEnv.GH_CONFIG_DIR};tok=undefined`);
 });
 
 test("advance: an agent that plants a hook or edits .git/config stops the Task, naming the path", () => {

@@ -13,7 +13,7 @@ test.each([
   expect(args).toEqual(expect.arrayContaining(["--setting-sources", "project,local"]));
   expect(args[args.indexOf("--settings") + 1]).toBe('{"crossSessionInbound":"refuse"}');
   const i = args.indexOf("--disallowedTools");
-  expect(args.slice(i + 1, i + 4)).toEqual(["Bash(git push:*)", "SendMessage", "ListAgents"]);
+  expect(args.slice(i + 1, i + 5)).toEqual(["Bash(git push:*)", "Bash(gh:*)", "SendMessage", "ListAgents"]);
 });
 
 test("plan and resume still differ", () => {

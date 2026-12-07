@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { TIMEOUT_EXIT } from "./agent-runner.ts";
-import { gitEnv } from "./git.ts";
+import { agentEnv } from "./git.ts";
 
 const runner = fileURLToPath(new URL("./agent-runner.ts", import.meta.url));
 
@@ -23,7 +23,7 @@ export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: nu
   args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
   // Nobody is there to answer prompts; lightsout, not the agent, pushes. Skipping permissions would defeat plan mode.
   // SendMessage and ListAgents: two agents with permissions skipped must not talk to each other.
-  args.push(...(o.plan ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]), "--disallowedTools", "Bash(git push:*)", "SendMessage", "ListAgents");
+  args.push(...(o.plan ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]), "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)", "SendMessage", "ListAgents");
   // Builds depend only on the Target: no user settings, CLAUDE.md, plugins, skills or hooks.
   args.push("--setting-sources", "project,local");
   // No MCP servers or connectors besides ones we pass; we pass none.
@@ -61,7 +61,7 @@ export function runAgent(o: {
     timeout: o.timeoutMs + 120_000,
     // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
     // The user's own sessions on this Target share the per-repo auto memory; builds must not read or write it.
-    env: { ...gitEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+    env: { ...agentEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
   });
   const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
   if (r.error) return { ...base, ok: false, reason: r.error.message };
