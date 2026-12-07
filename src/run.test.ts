@@ -36,7 +36,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
       }
       return agentRun(o.agentText);
     },
-    gate: () => ({ ok: o.gateOk !== false, output: "gate output", costUsd: 0.25, reason: o.gateOk === false ? "Gate still failing" : "" }),
+    gate: () => ({ ok: o.gateOk !== false, output: "gate output", costUsd: 0, reason: o.gateOk === false ? "Gate still failing" : "" }),
     deliver: () => {
       if (o.deliverFails) throw new Error("push rejected");
       return "https://x/pr/1";
@@ -52,7 +52,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     issues: () => [],
     issueState: () => "CLOSED",
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 1, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
 }
 
@@ -64,7 +64,7 @@ test("advance: intake to done, saving every state and keeping one status comment
   const out = advance(rec, s.target, s.home, s.deps);
   expect(out.outcome).toBe("committed");
   const saved = loadTaskRecord("t", rec.runId, s.home);
-  expect(saved).toMatchObject({ state: "done", pr: "https://x/pr/1", costUsd: 0.75, summary: "did it", statusCommentId: "99" });
+  expect(saved).toMatchObject({ state: "done", pr: "https://x/pr/1", costUsd: 0.5, summary: "did it", statusCommentId: "99" });
   expect(saved.history.map((h) => h.state)).toEqual(["intake", "build", "verify", "ship", "done"]);
   expect(s.posts.map((p) => p.id)).toEqual([undefined, "99", "99", "99"]); // created once, then edited
   expect(s.posts.at(-1)!.text).toBe("lightsout: **done**\n\nhttps://x/pr/1\n\n<!-- lightsout -->");
@@ -296,9 +296,9 @@ test("retry: from verify after a Gate failure reaches done, keeping cost and ses
   const s = setup({ agentText: result(), gateOk: false });
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   advance(rec, s.target, s.home, s.deps);
-  s.deps.gate = () => ({ ok: true, output: "gate output", costUsd: 0.25, reason: "" });
+  s.deps.gate = () => ({ ok: true, output: "gate output", costUsd: 0, reason: "" });
   const out = advance(retry(loadTaskRecord("t", rec.runId, s.home), s.target, s.home, s.deps), s.target, s.home, s.deps);
-  expect(out).toMatchObject({ outcome: "committed", state: "done", reason: undefined, sessionId: "s1", costUsd: 1 });
+  expect(out).toMatchObject({ outcome: "committed", state: "done", reason: undefined, sessionId: "s1", costUsd: 0.5 });
 });
 
 test("retry: from build with a now-valid saved result skips the agent", () => {
@@ -626,6 +626,7 @@ function gateRepair(repairText: string) {
 test("cost: a resumed session's running totals count once; a fresh session is not reduced; totals survive save/load", () => {
   const s = setup({ agentText: result() });
   const totals = [1, 3, 4];
+  s.target.caps.maxBudgetUsd = 100;
   s.deps.gate = (o) => ({ ok: true, output: "gate output", costUsd: o.repair("fix", "s1").costUsd + o.repair("fix", "s1").costUsd, reason: "" });
   const first = s.deps.agent;
   s.deps.agent = (opts) => ({ ...(opts.resume ? agentRun(result()) : first(opts)), costUsd: totals.shift()! });
@@ -640,6 +641,47 @@ test("cost: a resumed session's running totals count once; a fresh session is no
   s.deps.gate = () => ({ ok: true, output: "gate output", costUsd: 0, reason: "" });
   advance(fresh, s.target, s.home, s.deps);
   expect(fresh.costUsd).toBe(2);
+});
+
+test("budget: each call gets what is left of the Task cap; a resumed call gets its session's cost added back", () => {
+  const s = setup({ agentText: result() });
+  s.target.caps.maxBudgetUsd = 10;
+  const budgets: number[] = [];
+  s.deps.gate = (o) => { o.repair("fix", "s1"); return { ok: true, output: "gate output", costUsd: 0, reason: "" }; };
+  const first = s.deps.agent;
+  // build reports 2 (session s1); the resumed repair reports the running total 3
+  s.deps.agent = (opts) => (budgets.push(opts.maxBudgetUsd), { ...(opts.resume ? agentRun(result()) : first(opts)), costUsd: opts.resume ? 3 : 2 });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  expect(budgets).toEqual([10, 8 + 2]); // 10 - 2 left, plus the 2 session s1 already spent
+});
+
+test("budget: each Gate repair round sees what the earlier rounds spent", () => {
+  const s = setup({ agentText: result() });
+  s.target.caps.maxBudgetUsd = 10;
+  const budgets: number[] = [];
+  s.deps.gate = (o) => { o.repair("fix", "s9"); o.repair("fix", "s8"); return { ok: true, output: "gate output", costUsd: 0, reason: "" }; };
+  const first = s.deps.agent;
+  // build 2, then two repairs in fresh sessions at 3 each
+  s.deps.agent = (opts) => (budgets.push(opts.maxBudgetUsd), { ...(opts.resume ? agentRun(result()) : first(opts)), sessionId: opts.resume ?? "s1", costUsd: opts.resume ? 3 : 2 });
+  const out = advance(start("t", s.target, "Add a thing", s.home, s.deps), s.target, s.home, s.deps);
+  expect(budgets).toEqual([10, 8, 5]);
+  expect(out.costUsd).toBe(8);
+});
+
+test("budget: a Task that has spent its cap stops without calling the agent, and a retry says so", () => {
+  const s = setup({ agentText: result() });
+  s.target.caps.maxBudgetUsd = 2;
+  let calls = 0;
+  const first = s.deps.agent;
+  s.deps.agent = (opts) => (calls++, first(opts));
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.costUsd = 2.5;
+  expect(advance(rec, s.target, s.home, s.deps)).toMatchObject({ state: "stopped", reason: "Task budget of $2 used up ($2.5 spent)" });
+  expect(calls).toBe(0);
+  const again = advance(retry(rec, s.target, s.home, s.deps), s.target, s.home, s.deps);
+  expect(again.reason).toContain("Task budget of $2 used up ($2.5 spent); a retry keeps the cost already spent");
+  expect(calls).toBe(0);
 });
 
 test("verify: a Gate repair round's summary and Assumptions replace the first build's", () => {
