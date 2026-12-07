@@ -282,7 +282,13 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   const inner = deps.agent;
   deps = { ...deps, agent: (opts) => {
     const before = gitCodeFingerprint(opts.cwd);
-    const run = inner(opts);
+    const total = inner(opts);
+    // `total_cost_usd` of a resumed session is its running total: keep it per session and charge only the difference.
+    const prev = (opts.resume && rec.sessionCosts?.[opts.resume]) || 0;
+    const run = { ...total, costUsd: Math.max(0, total.costUsd - prev) };
+    const session = total.sessionId ?? opts.resume;
+    // A run without a total (timeout, spawn error) must not reset the stored one.
+    if (session && total.costUsd > 0) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
     const changed = fingerprintDiff(before, gitCodeFingerprint(opts.cwd));
     return changed.length ? { ...run, ok: false, reason: `the agent changed git config or hooks, which later run as the user: ${changed.join(", ")}` } : run;
   } };
