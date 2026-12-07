@@ -18,6 +18,23 @@ export const gitEnv = {
   GIT_CONFIG_VALUE_1: noHooks,
 };
 
+const noGh = join(tmpdir(), "lightsout-no-gh");
+mkdirSync(noGh, { recursive: true });
+
+const ghTokens = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"];
+
+// What the agent and the Gate commands run with: no GitHub token, an empty gh config folder and no git credential helper,
+// so neither `gh` nor an HTTPS push is signed in as the user. lightsout's own git/gh/az calls keep gitEnv.
+export const agentEnv: NodeJS.ProcessEnv = {
+  ...Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !ghTokens.includes(k.toUpperCase()))),
+  GH_CONFIG_DIR: noGh,
+  GIT_TERMINAL_PROMPT: "0",
+  GCM_INTERACTIVE: "never",
+  GIT_CONFIG_COUNT: "3",
+  GIT_CONFIG_KEY_2: "credential.helper",
+  GIT_CONFIG_VALUE_2: "",
+};
+
 /** path -> sha256 of the common git dir's `config` and every file under `hooks/`, to spot what an agent planted. */
 export function gitCodeFingerprint(cwd: string): Map<string, string> {
   const common = resolve(cwd, git(cwd, ["rev-parse", "--git-common-dir"]));
@@ -30,6 +47,7 @@ export function gitCodeFingerprint(cwd: string): Map<string, string> {
   if (existsSync(join(common, "hooks"))) walk(join(common, "hooks"));
   // The agent sees this path in its env, so a hook planted here would run in lightsout's own git.
   walk(noHooks);
+  walk(noGh);
   return out;
 }
 

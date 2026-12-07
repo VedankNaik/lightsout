@@ -1,13 +1,13 @@
 import { spawnSync } from "node:child_process";
 import type { AgentRun } from "./agent.ts";
 import { tidyFiles } from "./tidy.ts";
-import { gitEnv } from "./git.ts";
+import { agentEnv } from "./git.ts";
 
 /** Runs shell commands in cwd, stopping at the first failure. */
 export function runCommands(cwd: string, commands: string[]): { ok: boolean; output: string } {
   let output = "";
   for (const command of commands) {
-    const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: gitEnv, maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: agentEnv, maxBuffer: 64 * 1024 * 1024 });
     output += `$ ${command}\n${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `${r.error.message}\n` : ""}`;
     if (r.status !== 0) return { ok: false, output };
   }
