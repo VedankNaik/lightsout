@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+﻿import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -36,6 +36,19 @@ const CONTRACT = `
   {"summary": "what you did", "assumptions": [{"point": "the open point", "assumed": "what you assumed", "why": "why", "risk": "low" | "high"}], "question": {"text": "only if you cannot go on", "risk": "low" | "high", "default": "the answer you recommend"}}
   List every decision you took on an open point as an assumption (use [] if none). Set "question" only if you cannot continue; the Run then waits for a reply. Give the question's risk ("low" only if a wrong guess is cheap to undo) and your recommended default; if nobody answers in time, a low-risk question goes ahead with its default, a high-risk one keeps waiting. Without a valid JSON result the Run stops.
 `;
+
+/** Claude Code deletes old session transcripts; resuming one then exits 1 with this on stderr. */
+const sessionGone = (run: AgentRun) => !run.ok && run.stderr.includes("No conversation found");
+
+/** A build prompt that stands alone when the session it would resume is gone. */
+const freshPrompt = (rec: TaskRecord, instructions: string) => `${promptFor(rec.task.body, instructions, false)}
+## Earlier
+
+This Task was started before; the session that held that work is gone. The worktree still holds the earlier commits: look at \`git log\` and the diff against ${rec.base} before carrying on.
+${rec.approvedPlan ? `\nThe approved plan:\n\n${rec.approvedPlan}\n` : ""}${rec.askedQuestion ? `\nThe question that was asked:\n\n${rec.askedQuestion}\n` : ""}
+${rec.reply}
+Continue the Task from there.
+${CONTRACT}`;
 
 const quoteReply = (reply: string) => `Your question was answered:\n\n${reply}\n`;
 
@@ -175,8 +188,8 @@ export function findReply(rec: TaskRecord, target: Target, reply?: string, deps 
 /** Hand a reply to a waiting Task: the next `advance` resumes its agent session with it. */
 export function resume(rec: TaskRecord, target: Target, reply: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
   const o = { home, target, deps };
-  if (rec.waitingFor?.kind !== "plan") setState(rec, "build", o, { waitingFor: undefined, reply: quoteReply(reply) });
-  else if (isApproval(reply)) setState(rec, "build", o, { waitingFor: undefined, reply: "The plan is approved. Implement it." });
+  if (rec.waitingFor?.kind !== "plan") setState(rec, "build", o, { askedQuestion: rec.waitingFor?.text, waitingFor: undefined, reply: quoteReply(reply) });
+  else if (isApproval(reply)) setState(rec, "build", o, { approvedPlan: rec.waitingFor.text, waitingFor: undefined, reply: "The plan is approved. Implement it." });
   else setState(rec, "plan", o, { waitingFor: undefined, reply: `New instructions for the plan:\n\n${reply}\n\nReply with the revised plan, changing nothing.` });
   return rec;
 }
@@ -341,7 +354,13 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const resume = rec.reply ? rec.sessionId : undefined;
       agentOpts.prompt = rec.reply && resume ? `${rec.reply}\n${CONTRACT}` : promptFor(rec.task.body, target.instructions);
       writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
-      const agent = deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema });
+      let agent = deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema });
+      if (resume && sessionGone(agent)) {
+        rec.sessionId = undefined;
+        agentOpts.prompt = freshPrompt(rec, target.instructions);
+        writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
+        agent = deps.agent({ ...agentOpts, jsonSchema: resultJsonSchema });
+      }
       rec.reply = undefined;
       writeFileSync(join(runDir, "agent.json"), agent.stdout);
       writeFileSync(join(runDir, "agent.err"), agent.stderr);

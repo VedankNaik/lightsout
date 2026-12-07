@@ -120,6 +120,36 @@ test("resume: a reply from the ticket or --reply resumes the session and reaches
   expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "done" });
 });
 
+test("resume: a gone session starts a fresh call with the question and reply; other failures are not retried", () => {
+  const s = setup({ agentText: result({ question: "which db?" }) });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  const seen: { prompt: string; resume?: string }[] = [];
+  s.deps.agent = (opts) => {
+    seen.push({ prompt: opts.prompt, resume: opts.resume });
+    if (opts.resume) return { ...agentRun(""), ok: false, reason: "exit 1, no JSON result", sessionId: undefined, stderr: `No conversation found with session ID: ${opts.resume}` };
+    return { ...agentRun(result()), sessionId: "s2" };
+  };
+  const out = advance(resume(rec, s.target, "use sqlite", s.home, s.deps), s.target, s.home, s.deps);
+  expect(out.outcome).toBe("committed");
+  expect(seen.map((c) => c.resume)).toEqual(["s1", undefined]);
+  expect(seen[1].prompt).toContain("Add a thing");
+  expect(seen[1].prompt).toContain("which db?");
+  expect(seen[1].prompt).toContain("use sqlite");
+  expect(seen[1].prompt).toContain("git log");
+  expect(seen[1].prompt).toContain("Your last message must be only this JSON object");
+  expect(rec.sessionId).toBe("s2");
+
+  const o = waitingOn("which db?");
+  const calls: (string | undefined)[] = [];
+  o.s.deps.agent = (opts) => {
+    calls.push(opts.resume);
+    return { ...agentRun(""), ok: false, reason: "exit 1, no JSON result", stderr: "some other error" };
+  };
+  expect(advance(resume(o.rec, o.s.target, "x", o.s.home, o.s.deps), o.s.target, o.s.home, o.s.deps).outcome).toBe("failed");
+  expect(calls).toEqual(["s1"]);
+});
+
 test("resume: text Tasks have no ticket to read, so only --reply works", () => {
   const s = setup({ agentText: result({ question: "which db?" }) });
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
