@@ -1,4 +1,4 @@
-﻿import { expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { agentArgs, readOutput } from "./agent.ts";
 
 const o = { model: "m", maxTurns: 5, maxBudgetUsd: 1 };
