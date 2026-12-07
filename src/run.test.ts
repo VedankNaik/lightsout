@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, expect, test } from "vitest";
 import type { AgentRun } from "./agent.ts";
 import { loadTarget, type Target } from "./config.ts";
-import { git } from "./git.ts";
+import { git, gitEnv } from "./git.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
 import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
@@ -629,3 +629,36 @@ test("verify: sealed tests still failing after the repair rounds stop the Task",
   expect(advance(rec, s.target, s.home, s.deps)).toMatchObject({ state: "stopped", reason: "sealed tests still failing after the repair rounds" });
 });
 
+
+test("gitEnv points core.hooksPath at an empty folder", () => {
+  const dir = tmp();
+  git(dir, ["init", "-q"]);
+  const p = git(dir, ["config", "core.hooksPath"]);
+  expect(p).toBe(gitEnv.GIT_CONFIG_VALUE_1);
+  expect(existsSync(p)).toBe(true);
+});
+
+test("advance: an agent that plants a hook or edits .git/config stops the Task, naming the path", () => {
+  const plant = (write: (common: string) => void) => {
+    const s = setup({ agentText: result() });
+    const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+    const inner = s.deps.agent;
+    s.deps.agent = (opts) => {
+      write(join(s.repo, ".git"));
+      return inner(opts);
+    };
+    return advance(rec, s.target, s.home, s.deps);
+  };
+  const hook = plant((c) => writeFileSync(join(c, "hooks", "pre-push"), "#!/bin/sh\n"));
+  expect(hook.outcome).toBe("failed");
+  expect(hook.reason).toContain("pre-push");
+  const cfg = plant((c) => appendFileSync(join(c, "config"), "[alias]\n\tx = !echo\n"));
+  expect(cfg.state).toBe("stopped");
+  expect(cfg.reason).toContain("config");
+  const planted = join(gitEnv.GIT_CONFIG_VALUE_1, "pre-commit");
+  try {
+    expect(plant(() => writeFileSync(planted, "#!/bin/sh\n")).reason).toContain("pre-commit");
+  } finally {
+    rmSync(planted, { force: true });
+  }
+});

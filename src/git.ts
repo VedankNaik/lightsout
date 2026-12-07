@@ -1,12 +1,42 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const noHooks = join(tmpdir(), "lightsout-no-hooks");
+mkdirSync(noHooks, { recursive: true });
 
 // Git for Windows defaults to core.autocrlf=true, and CRLF worktrees fail LF linters.
+// core.hooksPath points at an empty folder so no hook an agent planted in the shared .git/hooks runs as the user.
 export const gitEnv = {
   ...process.env,
-  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_COUNT: "2",
   GIT_CONFIG_KEY_0: "core.autocrlf",
   GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "core.hooksPath",
+  GIT_CONFIG_VALUE_1: noHooks,
 };
+
+/** path -> sha256 of the common git dir's `config` and every file under `hooks/`, to spot what an agent planted. */
+export function gitCodeFingerprint(cwd: string): Map<string, string> {
+  const common = resolve(cwd, git(cwd, ["rev-parse", "--git-common-dir"]));
+  const out = new Map<string, string>();
+  const add = (p: string) => out.set(p, createHash("sha256").update(readFileSync(p)).digest("hex"));
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk : add)(join(d, e.name));
+  };
+  if (existsSync(join(common, "config"))) add(join(common, "config"));
+  if (existsSync(join(common, "hooks"))) walk(join(common, "hooks"));
+  // The agent sees this path in its env, so a hook planted here would run in lightsout's own git.
+  walk(noHooks);
+  return out;
+}
+
+/** The paths added, changed or removed between two fingerprints. */
+export function fingerprintDiff(a: Map<string, string>, b: Map<string, string>): string[] {
+  return [...new Set([...a.keys(), ...b.keys()])].filter((p) => a.get(p) !== b.get(p));
+}
 
 export function git(cwd: string, args: string[], input = ""): string {
   return execFileSync("git", args, { cwd, env: gitEnv, input, encoding: "utf8", stdio: "pipe" }).trim();
