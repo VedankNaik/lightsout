@@ -7,7 +7,7 @@ import { runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
-import { git } from "./git.ts";
+import { fingerprintDiff, git, gitCodeFingerprint } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { ping, pingText } from "./notify.ts";
 import { parseResult } from "./result.ts";
@@ -278,6 +278,14 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps): n
 
 /** Continue a saved record from its current state until `done` or `stopped`, saving after every change. Writes the ledger line at the end. */
 export function advance(rec: TaskRecord, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord & { outcome: Outcome } {
+  // An agent that touches the shared .git config or hooks stops the Task before lightsout runs any git of its own; nothing is undone.
+  const inner = deps.agent;
+  deps = { ...deps, agent: (opts) => {
+    const before = gitCodeFingerprint(opts.cwd);
+    const run = inner(opts);
+    const changed = fingerprintDiff(before, gitCodeFingerprint(opts.cwd));
+    return changed.length ? { ...run, ok: false, reason: `the agent changed git config or hooks, which later run as the user: ${changed.join(", ")}` } : run;
+  } };
   const o = { home, target, deps };
   const { runDir, worktree, base } = rec;
   const stop = (reason: string, outcome: Outcome = "failed") => {
