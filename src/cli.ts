@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTarget } from "./config.ts";
+import { initTarget } from "./init.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound } from "./run.ts";
 import { loadTaskRecord, statusLines } from "./task.ts";
@@ -15,6 +16,21 @@ const [command, targetName, ...words] = process.argv.slice(2);
 if (command === "status") {
   const lines = statusLines(targetName);
   console.log(lines.length ? lines.join("\n") : "no open Tasks");
+  process.exit(0);
+}
+if (command === "init") {
+  const [path] = words;
+  if (!targetName || !path) {
+    console.error("usage: pnpm lightsout init <target> <path>");
+    process.exit(2);
+  }
+  try {
+    const { file, text } = initTarget(targetName, path, join(root, "targets"));
+    console.log(`${text}\nWrote ${file}. Fill in "instructions" and, for auto-merge, "sealed".`);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
   process.exit(0);
 }
 if (command === "resume") {
@@ -110,6 +126,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       "       pnpm lightsout schedule <target> [--every <minutes>]",
       "       pnpm lightsout unschedule <target>",
       "       pnpm lightsout status [<target>]",
+      "       pnpm lightsout init <target> <path>",
     ].join("\n"),
   );
   process.exit(2);

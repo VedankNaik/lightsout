@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { Channel } from "./notify.ts";
 
-const Target = z.object({
+export const Target = z.object({
   path: z.string(),
   base: z.string().default("main"),
   intake: z.enum(["text", "file", "github", "azure-boards"]).default("text"),
