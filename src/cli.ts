@@ -106,6 +106,7 @@ if (command === "watch") {
   });
   while (!stopped) {
     inRound = true;
+    console.log(`${new Date().toISOString()} round start`);
     const round = watchRound(targetName, target);
     console.log(round.line);
     inRound = false;
