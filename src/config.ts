@@ -17,6 +17,8 @@ export const Target = z.object({
   sealed: z.object({ run: z.string(), instructions: z.string().optional() }).optional(),
   // Merge the PR itself when sealed tests passed (ADR 0012). GitHub only; Azure PRs stay drafts.
   merge: z.boolean().default(false),
+  // Repo-relative paths whose change holds the merge (ADR 0012); a trailing "/" means everything under that folder. Read from this Target file, never from the worktree.
+  hold: z.array(z.string()).default([]),
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),

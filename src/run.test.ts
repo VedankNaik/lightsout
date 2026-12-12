@@ -52,7 +52,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     issues: () => [],
     issueState: () => "CLOSED",
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, hold: [], notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
 }
 
@@ -563,14 +563,14 @@ test("verify: sealed tests that pass are committed and reported", () => {
   expect(s.prompts).toEqual([]);
 });
 
-function mergeSetup(o: { merge: boolean; sealed: boolean; fails?: boolean; file?: string }) {
+function mergeSetup(o: { merge: boolean; sealed: boolean; fails?: boolean; file?: string; hold?: string[] }) {
   const s = verifySetup(o.file ? `require("fs").existsSync(${JSON.stringify(o.file)}) || process.exit(1)` : needsFix);
   s.deps.agent = ((inner) => (opts) => {
     if (!opts.prompt.includes("acceptance tests")) writeFileSync(join(opts.cwd, o.file ?? "fix.txt"), o.file ? "{}" : "f");
     return inner(opts);
   })(s.deps.agent);
   if (!o.sealed) s.target = { ...s.target, sealed: undefined };
-  s.target = { ...s.target, merge: o.merge };
+  s.target = { ...s.target, merge: o.merge, hold: o.hold ?? [] };
   const merges: string[] = [];
   const shas: string[] = [];
   s.deps.merge = (_repo, url, sha) => {
@@ -610,6 +610,13 @@ test("merge: a risky change is delivered but held", () => {
   expect(s.out.merged).toBeUndefined();
   expect(s.posts.at(-1)!.text).toContain("merge held: touches dependencies: package.json");
   expect(JSON.parse(readFileSync(join(s.home, "ledger.jsonl"), "utf8").trim().split("\n").at(-1)!).mergeHeld).toBe("touches dependencies: package.json");
+});
+
+test("merge: a change to a Target hold file is delivered but held", () => {
+  const s = mergeSetup({ merge: true, sealed: true, file: "held.json", hold: ["held.json"] });
+  expect(s.merges).toEqual([]);
+  expect(s.out).toMatchObject({ state: "done", pr: "https://x/pr/1", mergeHeld: "touches safety-critical files: held.json" });
+  expect(s.out.merged).toBeUndefined();
 });
 
 test("merge: a failing merge leaves the Task done with mergeError", () => {

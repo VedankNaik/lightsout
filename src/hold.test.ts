@@ -28,3 +28,15 @@ test("hold: a clean change and no change merge", () => {
 test("hold: parses name-status -z output", () => {
   expect(parseNameStatus("M\0a.ts\0D\0b.test.ts\0")).toEqual([{ status: "M", path: "a.ts" }, { status: "D", path: "b.test.ts" }]);
 });
+
+test("hold list: exact path, folder prefix and deletion match", () => {
+  expect(mergeHoldReason([M("src/gate.ts")], ["src/gate.ts"])).toBe("touches safety-critical files: src/gate.ts");
+  expect(mergeHoldReason([M("src/core/a.ts"), M("x.ts")], ["src/core/"])).toBe("touches safety-critical files: src/core/a.ts");
+  expect(mergeHoldReason([{ status: "D", path: "src/gate.ts" }], ["src/gate.ts"])).toBe("touches safety-critical files: src/gate.ts");
+});
+
+test("hold list: outside paths, empty or missing list change nothing", () => {
+  expect(mergeHoldReason([M("src/other.ts"), M("src/gates.ts")], ["src/gate.ts", "lib/"])).toBeUndefined();
+  expect(mergeHoldReason([M("src/gate.ts")], [])).toBeUndefined();
+  expect(mergeHoldReason([M("src/gate.ts")])).toBeUndefined();
+});
