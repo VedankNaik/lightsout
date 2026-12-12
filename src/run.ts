@@ -75,6 +75,14 @@ ${sealer ? `\n## How sealed tests are written here\n\n${sealer}\n` : ""}
 ## Now
 
 Write acceptance tests for exactly what the Task asks, in this repository's test style. Write no implementation and change nothing else. The tests must fail now, because the Task is not done yet.
+
+Check each file against this list:
+
+- Each thing the Task asks for has a case that fails now because that behaviour is missing, not because of a missing import, a typo or a wrong path.
+- A clean control: an ordinary input that must keep its current result, so a build that breaks or flags everything fails.
+- Realistic input, not a toy that a hard-coded answer would pass.
+- The worst wrong answer, such as a false pass, has its own case, with exact values worked out by hand.
+- A comment at the top of each file says what these tests do not cover.
 ${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}
 Your last message must be only this JSON object, nothing else, listing the test files you wrote as paths relative to the repository root:
   { "files": ["relative/path.test.ts"] }
