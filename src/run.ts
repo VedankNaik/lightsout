@@ -406,7 +406,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const commitLeft = () => {
         if (git(worktree, ["status", "--porcelain"])) {
           git(worktree, ["add", "-A"]);
-          git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
+          git(worktree, ["commit", "-q", "-m", `chore: commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
         }
       };
       commitLeft();
