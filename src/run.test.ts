@@ -736,6 +736,24 @@ test("verify: sealed tests still failing after the repair rounds stop the Task",
   expect(advance(rec, s.target, s.home, s.deps)).toMatchObject({ state: "stopped", reason: "sealed tests still failing after the repair rounds" });
 });
 
+test("retry: a Task that stopped in sealed repair and then passes ships without the failed round's summary", () => {
+  const s = verifySetup(needsFix, 1);
+  const builder = s.deps.agent;
+  const failed = result({ summary: "I made no changes this round", assumptions: [{ point: "stale point", assumed: "x", why: "w", risk: "high" }] });
+  s.deps.agent = (opts) => (opts.resume ? agentRun(failed) : builder(opts)); // the repair round changes nothing
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps)).toMatchObject({ state: "stopped", reason: "sealed tests still failing after the repair rounds" });
+  writeFileSync(join(rec.worktree, "fix.txt"), "f"); // the person fixes it; no new agent run
+  git(rec.worktree, ["add", "-A"]);
+  git(rec.worktree, ["commit", "-q", "-m", "fix"]);
+  const again = advance(retry(loadTaskRecord("t", rec.runId, s.home), s.target, s.home, s.deps), s.target, s.home, s.deps);
+  expect(again.outcome).toBe("committed");
+  const body = s.bodies[0];
+  expect(body).not.toContain("I made no changes this round");
+  expect(body).not.toContain("stale point");
+  expect(body).toContain("Shipped on a retry");
+  expect(body).toContain("sealed tests still failing after the repair rounds");
+}, 30_000);
 
 test("gitEnv points core.hooksPath at an empty folder", () => {
   const dir = tmp();
