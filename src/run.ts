@@ -318,7 +318,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   };
   let outcome: Outcome = "failed";
   let removed = false;
-  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000 };
+  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, plugins: target.plugins };
 
   while (rec.state !== "done" && rec.state !== "stopped" && rec.state !== "waiting") {
     if (rec.state === "intake") {
@@ -406,7 +406,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const commitLeft = () => {
         if (git(worktree, ["status", "--porcelain"])) {
           git(worktree, ["add", "-A"]);
-          git(worktree, ["commit", "-q", "-m", `Commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
+          git(worktree, ["commit", "-q", "-m", `chore: commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
         }
       };
       commitLeft();

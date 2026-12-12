@@ -17,7 +17,7 @@ export type AgentRun = {
 };
 
 /** The claude arguments for one Run. A resume doesn't restore the isolation flags, so every call gets them. */
-export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: number; resume?: string; plan?: boolean; jsonSchema?: object }): string[] {
+export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: number; resume?: string; plan?: boolean; jsonSchema?: object; plugins?: string[] }): string[] {
   const args = ["-p", "--output-format", "json", "--model", o.model];
   if (o.resume) args.push("--resume", o.resume);
   args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
@@ -26,6 +26,8 @@ export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: nu
   args.push(...(o.plan ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]), "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)", "SendMessage", "ListAgents");
   // Builds depend only on the Target: no user settings, CLAUDE.md, plugins, skills or hooks.
   args.push("--setting-sources", "project,local");
+  // Plugins only when the Target names them (ADR 0013).
+  for (const p of o.plugins ?? []) args.push("--plugin-dir", p);
   // No MCP servers or connectors besides ones we pass; we pass none.
   args.push("--strict-mcp-config");
   // Refuse cross-session messages from other agents.
@@ -49,6 +51,8 @@ export function runAgent(o: {
   plan?: boolean;
   /** JSON Schema of the final answer; leave out when the last message is free text. */
   jsonSchema?: object;
+  /** Plugin folders the Target opted in to. */
+  plugins?: string[];
 }): AgentRun {
   const args = agentArgs(o);
   // The wrapper owns the timer: spawnSync's timeout would kill claude but not the processes it started (dev servers).

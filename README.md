@@ -9,6 +9,20 @@ lightsout takes a **Task** (one ticket-sized piece of software work) and finishe
 
 The Target repo itself is never modified except by Deliveries. Config fields are described in the [v1 spec](docs/specs/2026-12-v1.md).
 
+## Skills and plugins
+
+lightsout ships no skills, and agent calls skip your own Claude config, so a build depends only on its Target ([ADR 0013](docs/adr/0013-targets-opt-in-to-plugins.md)). Skills reach a run in two ways:
+
+- **From the repo:** anything committed in the Target repo's `.claude/` is loaded for everyone who builds it.
+- **From you:** list Claude Code plugin folders (absolute paths) in the Target's `plugins`. Each is loaded into every agent call. Say in `instructions` when to use them.
+
+```jsonc
+"plugins": ["C:/Users/me/.claude/plugins/cache/<marketplace>/<plugin>/<version>"],
+"instructions": "… Use the tdd skill."
+```
+
+A missing or relative path fails when the Target loads. Update the path after a plugin update changes its version folder.
+
 ## Run
 
 ```
