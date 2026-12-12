@@ -12,13 +12,15 @@ export function parseNameStatus(out: string): ChangedFile[] {
 }
 
 /** Why a change needs a person's look before auto-merge (ADR 0012), or undefined when it can merge. */
-export function mergeHoldReason(files: ChangedFile[]): string | undefined {
+export function mergeHoldReason(files: ChangedFile[], hold: string[] = []): string | undefined {
   const reasons: [string, string[]][] = [
     ["dependencies", []],
     ["CI", []],
     ["agent instructions", []],
     ["removed tests", []],
+    ["safety-critical files", []],
   ];
+  const critical = hold.map((h) => h.replaceAll("\\", "/").replace(/^\.\//, ""));
   for (const { status, path: raw } of files) {
     const path = raw.replaceAll("\\", "/");
     const segments = path.split("/");
@@ -27,6 +29,7 @@ export function mergeHoldReason(files: ChangedFile[]): string | undefined {
     if (segments[0] === ".github" || segments[0] === ".azure-pipelines" || name === "azure-pipelines.yml") reasons[1]![1].push(path);
     if (AGENT_FILES.has(name) || segments[0] === ".claude") reasons[2]![1].push(path);
     if (status.startsWith("D") && (name.includes(".test.") || name.includes(".spec.") || segments.slice(0, -1).some((s) => s === "test" || s === "tests"))) reasons[3]![1].push(path);
+    if (critical.some((h) => (h.endsWith("/") ? path.startsWith(h) : path === h))) reasons[4]![1].push(path);
   }
   const hit = reasons.find(([, paths]) => paths.length);
   return hit ? `touches ${hit[0]}: ${hit[1].join(", ")}` : undefined;

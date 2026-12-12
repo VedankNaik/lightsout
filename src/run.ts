@@ -606,7 +606,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       // Risky changes (dependencies, CI, agent instructions, removed tests) get a person's look first; list them before the worktree goes.
       if (canMerge) {
         try {
-          rec.mergeHeld = syncHold ?? mergeHoldReason(parseNameStatus(git(worktree, ["diff", "--name-status", "-z", "--no-renames", rec.syncedBase ?? base, rec.head!])));
+          rec.mergeHeld = syncHold ?? mergeHoldReason(parseNameStatus(git(worktree, ["diff", "--name-status", "-z", "--no-renames", rec.syncedBase ?? base, rec.head!])), target.hold);
         } catch (e) {
           rec.mergeHeld = `could not list the changed files: ${((e as { stderr?: string }).stderr || (e as Error).message).trim()}`;
         }
