@@ -1106,3 +1106,71 @@ test("fresh: a normal build passes both runs without a repair round", () => {
   expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
   expect(git(s.repo, ["worktree", "list"])).not.toContain("lightsout-fresh");
 });
+
+function privateSetup(script: string) {
+  const s = setup({ agentText: result() });
+  const dir = mkdtempSync(join(tmpdir(), "lightsout-pc-"));
+  const file = join(dir, "check.cjs");
+  writeFileSync(file, script);
+  s.target = { ...s.target, privateCheck: `node "${file}"` };
+  const prompts: string[] = [];
+  const inner = s.deps.agent;
+  s.deps.agent = (opts) => (opts.resume ? (prompts.push(opts.prompt), commitFile(opts.cwd, "repaired.txt"), agentRun(result())) : inner(opts));
+  const bodies: string[] = [];
+  s.deps.deliver = (d) => (bodies.push(d.body), "https://x/pr/1");
+  return { ...s, prompts, bodies, dir };
+}
+function commitFile(cwd: string, name: string) {
+  writeFileSync(join(cwd, name), "x");
+  git(cwd, ["add", "-A"]);
+  git(cwd, ["commit", "-q", "-m", "repair"]);
+}
+const exitWith = (code: number) => `console.log("seen " + !!process.env.LIGHTSOUT_BASE + " " + (process.env.LIGHTSOUT_SEALED_RUN === "")); console.log("last line"); process.exit(${code});`;
+const repairOnce = `if (require("fs").existsSync("repaired.txt")) process.exit(0); console.log("fix the style"); process.exit(1);`;
+
+test("private check: exit 0 ships and the PR says so; the check sees its environment", () => {
+  const s = privateSetup(exitWith(0));
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  expect(s.bodies[0]).toContain("private check accepted");
+  expect(readFileSync(join(rec.runDir, "fresh.log"), "utf8")).toContain("seen true true");
+});
+
+test("private check: exit 1 gets one repair round, then ships when it passes", () => {
+  const s = privateSetup(repairOnce);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  expect(s.prompts).toHaveLength(1);
+  expect(s.prompts[0]).toContain("private check");
+  expect(s.prompts[0]).toContain("fix the style");
+  expect(s.prompts[0]).not.toContain("not in the commit");
+});
+
+test("private check: exit 1 that stays 1 stops the Task after one round", () => {
+  const s = privateSetup(exitWith(1));
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  const out = advance(rec, s.target, s.home, s.deps);
+  expect(out.state).toBe("stopped");
+  expect(s.prompts).toHaveLength(1);
+  expect(s.bodies).toHaveLength(0);
+});
+
+test.each([2, 3])("private check: exit %i stops the Task without a PR", (code) => {
+  const s = privateSetup(exitWith(code));
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  const out = advance(rec, s.target, s.home, s.deps);
+  expect(out.state).toBe("stopped");
+  expect(out.reason).toBe("private check refused: last line");
+  expect(s.prompts).toHaveLength(0);
+  expect(s.bodies).toHaveLength(0);
+});
+
+test("private check: a missing program stops the Task without a PR", () => {
+  const s = privateSetup("");
+  s.target = { ...s.target, privateCheck: "lightsout-no-such-program-xyz" };
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  const out = advance(rec, s.target, s.home, s.deps);
+  expect(out.state).toBe("stopped");
+  expect(out.reason).toContain("private check refused");
+  expect(s.bodies).toHaveLength(0);
+});

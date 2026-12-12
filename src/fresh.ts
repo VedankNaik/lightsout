@@ -12,6 +12,14 @@ export function strayFiles(cwd: string): string[] {
   ).filter(Boolean).filter((p, i, a) => a.indexOf(p) === i);
 }
 
+export type PrivateVerdict = { kind: "accepted" } | { kind: "repair" | "refused"; last: string };
+const PRIVATE_CHECK_TIMEOUT_MS = 30 * 60_000;
+// The check's own last output line; the "$ command" header counts only when it printed nothing.
+const lastLine = (output: string, command: string) => {
+  const lines = output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).filter((l) => l !== `$ ${command}`);
+  return lines.at(-1) ?? "no output";
+};
+
 /**
  * ADR 0015: runs `target.setup`, the Gate and the sealed tests on a fresh detached checkout of the worktree's committed HEAD.
  * Detached, so nothing is written to the shared .git/config; the checkout is always removed. On failure `missing` lists the
@@ -22,7 +30,9 @@ export function freshCheck(o: {
   setup: string[];
   gate: string[];
   sealed?: { command: string; files: { path: string; sha256: string }[] };
-}): { ok: boolean; output: string; missing: string[] } {
+  /** ADR 0006: the Target's private check; runs last, only when everything else passed. */
+  privateCheck?: { command: string; base: string; sealedRun: string };
+}): { ok: boolean; output: string; missing: string[]; verdict?: PrivateVerdict } {
   const dir = mkdtempSync(join(tmpdir(), "lightsout-fresh-"));
   const path = join(dir, "checkout");
   try {
@@ -44,6 +54,15 @@ export function freshCheck(o: {
       }
       ok = ok && run([o.sealed.command]);
     }
+    if (ok && o.privateCheck) {
+      const r = runCommands(path, [o.privateCheck.command], { env: { LIGHTSOUT_BASE: o.privateCheck.base, LIGHTSOUT_SEALED_RUN: o.privateCheck.sealedRun }, timeoutMs: PRIVATE_CHECK_TIMEOUT_MS });
+      output += r.output;
+      // cmd.exe answers a missing program with exit 1, which must not pass for a repair.
+      const missingProgram = /is not recognized as an internal or external command|command not found/i.test(r.output);
+      const last = lastLine(r.output, o.privateCheck.command);
+      const verdict: PrivateVerdict = r.status === 0 ? { kind: "accepted" } : r.status === 1 && !missingProgram ? { kind: "repair", last } : { kind: "refused", last };
+      return { ok: verdict.kind === "accepted", output, missing: [], verdict };
+    }
     if (ok) return { ok, output, missing: [] };
     const made = new Set(strayFiles(path));
     return { ok, output, missing: strayFiles(o.worktree).filter((p) => !made.has(p)) };
@@ -61,3 +80,9 @@ export const freshRepairPrompt = (output: string, missing: string[]) => `lightso
 ${missing.length ? `Ignored or untracked files in your worktree that are not in the commit (what setup produces is left out):\n\n${list(missing)}\n\n` : ""}${output.slice(-20_000)}`;
 
 export const freshStopReason = (missing: string[]) => `the Gate or sealed tests fail in a fresh checkout of the commit${missing.length ? `; files in the worktree but not in the commit: ${missing.slice(0, 20).join(", ")}${missing.length > 20 ? ", …" : ""}` : ""}`;
+
+export const privateRepairPrompt = (output: string) => `lightsout ran the Gate and sealed tests in a fresh checkout of your committed HEAD and they passed. Then lightsout's private check, a program you can't see, asked for a repair. Its output is below. Fix what it names, commit, and end with the same JSON result as before.
+
+${output.slice(-20_000)}`;
+
+export const privateStopReason = (v: { kind: "repair" | "refused"; last: string }) => v.kind === "refused" ? `private check refused: ${v.last}` : `private check still asks for a repair after the repair round: ${v.last}`;

@@ -6,7 +6,7 @@ import { runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
-import { freshCheck, freshRepairPrompt, freshStopReason } from "./fresh.ts";
+import { freshCheck, freshRepairPrompt, freshStopReason, privateRepairPrompt, privateStopReason } from "./fresh.ts";
 import { fingerprintDiff, git, gitCodeFingerprint, gitOk } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { mergeHoldReason, parseNameStatus } from "./hold.ts";
@@ -557,21 +557,23 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         git(worktree, ["commit", "-q", "-m", SEALED_COMMIT, "--", ...names]);
       };
       commitSealed();
-      const fresh = () => freshCheck({ worktree, setup: target.setup, gate: target.gate, sealed: target.sealed && rec.sealed?.length ? { command: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), files: rec.sealed } : undefined });
+      const fresh = () => freshCheck({ worktree, setup: target.setup, gate: target.gate, sealed: target.sealed && rec.sealed?.length ? { command: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), files: rec.sealed } : undefined, privateCheck: target.privateCheck ? { command: target.privateCheck, base: refSha(worktree, rec.syncedBase ?? base), sealedRun: target.sealed && rec.sealed?.length ? target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")) : "" } : undefined });
       let clean = fresh();
       writeFileSync(join(runDir, "fresh.log"), clean.output);
       if (!clean.ok) {
         log(rec, "verify: failed in a fresh checkout");
-        if (!rec.sessionId) { outcome = stop(`${freshStopReason(clean.missing)} (the agent has no session to resume)`); continue; }
+        const stopReason = (c: typeof clean) => c.verdict && c.verdict.kind !== "accepted" ? privateStopReason(c.verdict) : freshStopReason(c.missing);
+        if (clean.verdict?.kind === "refused") { outcome = stop(privateStopReason(clean.verdict)); continue; }
+        if (!rec.sessionId) { outcome = stop(`${stopReason(clean)} (the agent has no session to resume)`); continue; }
         if (rec.sealed?.length && git(worktree, ["log", "-1", "--format=%s"]) === SEALED_COMMIT) git(worktree, ["reset", "-q", "--hard", "HEAD~1"]);
-        const a = keepResult(deps.agent({ ...agentOpts, prompt: freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
+        const a = keepResult(deps.agent({ ...agentOpts, prompt: clean.verdict ? privateRepairPrompt(clean.output) : freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
         if (!a.ok) { outcome = stop(`fresh checkout repair round: ${a.reason}`); continue; }
         rec.sessionId = a.sessionId ?? rec.sessionId;
         commitLeft();
         commitSealed();
         clean = fresh();
         writeFileSync(join(runDir, "fresh.log"), clean.output);
-        if (!clean.ok) { outcome = stop(freshStopReason(clean.missing)); continue; }
+        if (!clean.ok) { outcome = stop(stopReason(clean)); continue; }
       }
       setState(rec, "ship", o);
     } else if (rec.state === "ship") {
@@ -601,7 +603,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
           const retryNote = rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "";
           const stale = rec.resultStale;
-          const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + "The Gate and sealed tests also passed in a clean checkout of the committed HEAD (setup run again there).\n\n") +(issue ? `\nCloses #${issue}\n` : "");
+          const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `The Gate and sealed tests also passed in a clean checkout of the committed HEAD (setup run again there)${target.privateCheck ? ", and the private check accepted the change" : ""}.\n\n`) +(issue ? `\nCloses #${issue}\n` : "");
           rec.head = git(worktree, ["rev-parse", "HEAD"]).trim();
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
         }

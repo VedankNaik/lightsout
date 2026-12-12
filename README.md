@@ -38,6 +38,8 @@ With `"merge": true` on a Target, a Task that has sealed tests which passed gets
 
 A Target can also list `"hold": ["src/hold.ts", "src/gate/"]`: repo-relative paths whose change (add, edit or delete) holds the merge as `touches safety-critical files: <paths>`. An entry ending in `/` matches everything under that folder; there are no globs. The list is read from the Target file, never from the Task's worktree. A held PR stays a draft with `mergeHeld` set.
 
+A Target can name a `"privateCheck": "<command line>"`: a program kept outside the Target repo ([ADR 0006](docs/adr/0006-gate-sealed-tests-then-private-check.md)). It runs in the fresh checkout, after the Gate and sealed tests passed, with `LIGHTSOUT_BASE` (the commit the branch is compared against) and `LIGHTSOUT_SEALED_RUN` (the sealed command, or empty). Exit 0 accepts, 1 asks for one repair round, 2 refuses; anything else (a crash, a missing program, a timeout) refuses. A refused Task stops without a PR. The field is read from the Target file only, and a Target whose first word is a path inside its own `path` fails to load.
+
 ## Pings
 
 When a Task moves to `waiting`, `done` or `stopped`, lightsout sends "`<target>: <task title> is <state>`" plus the PR or ticket link (no question text, no code) to every channel in the Target's `notify` list. Pings go out in the background; a failed one is recorded as `pingError` on the Task record and never stops it.
