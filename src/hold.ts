@@ -1,6 +1,8 @@
 export type ChangedFile = { status: string; path: string };
 
 const DEPENDENCY_FILES = new Set(["package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb"]);
+const CONFIG_FILES = new Set(["pytest.ini", "conftest.py", "setup.cfg", "tox.ini", "pyproject.toml"]);
+const CONFIG_PATTERNS = [/^(vitest|jest|playwright)\.config\./, /^vitest\.workspace\./, /^tsconfig.*\.json$/, /^\.mocharc/, /^\.eslintrc/, /^eslint\.config\./];
 const AGENT_FILES = new Set(["CLAUDE.md", "AGENTS.md"]);
 
 /** Parse `git diff --name-status -z --no-renames` output. */
@@ -19,6 +21,7 @@ export function mergeHoldReason(files: ChangedFile[], hold: string[] = []): stri
     ["agent instructions", []],
     ["removed tests", []],
     ["safety-critical files", []],
+    ["test or build config", []],
   ];
   const critical = hold.map((h) => h.replaceAll("\\", "/").replace(/^\.\//, ""));
   for (const { status, path: raw } of files) {
@@ -29,6 +32,7 @@ export function mergeHoldReason(files: ChangedFile[], hold: string[] = []): stri
     if (segments[0] === ".github" || segments[0] === ".azure-pipelines" || name === "azure-pipelines.yml") reasons[1]![1].push(path);
     if (AGENT_FILES.has(name) || segments[0] === ".claude") reasons[2]![1].push(path);
     if (status.startsWith("D") && (name.includes(".test.") || name.includes(".spec.") || segments.slice(0, -1).some((s) => s === "test" || s === "tests"))) reasons[3]![1].push(path);
+    if (CONFIG_FILES.has(name) || CONFIG_PATTERNS.some((r) => r.test(name))) reasons[5]![1].push(path);
     if (critical.some((h) => (h.endsWith("/") ? path.startsWith(h) : path === h))) reasons[4]![1].push(path);
   }
   const hit = reasons.find(([, paths]) => paths.length);
