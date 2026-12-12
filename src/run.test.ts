@@ -7,7 +7,7 @@ import { beforeAll, expect, test, vi } from "vitest";
 import { agentArgs, type AgentRun } from "./agent.ts";
 import { runCommands } from "./gate.ts";
 import { loadTarget, type Target } from "./config.ts";
-import { agentEnv, git, gitEnv } from "./git.ts";
+import { agentEnv, fingerprintDiff, git, gitCodeFingerprint, gitEnv } from "./git.ts";
 import { resultJsonSchema } from "./result.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
 import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
@@ -847,4 +847,37 @@ test("the Target's plugins reach every agent call", () => {
   advance(start("t", target, "Add a thing", s.home, s.deps), target, s.home, s.deps);
   expect(seen.length).toBeGreaterThan(0);
   expect(seen.every((p) => p?.[0] === "/plugins/mine")).toBe(true);
+});
+
+test("the git fingerprint ignores branch upstream entries but not config that runs code", () => {
+  const dir = tmp();
+  git(dir, ["init", "-q"]);
+  const before = gitCodeFingerprint(dir);
+  git(dir, ["config", "branch.topic.remote", "origin"]);
+  git(dir, ["config", "branch.topic.merge", "refs/heads/topic"]);
+  expect(fingerprintDiff(before, gitCodeFingerprint(dir))).toEqual([]);
+  git(dir, ["config", "--unset", "branch.topic.remote"]);
+  git(dir, ["config", "--remove-section", "branch.topic"]);
+  expect(fingerprintDiff(before, gitCodeFingerprint(dir))).toEqual([]);
+  for (const [k, v] of [["core.hooksPath", "x"], ["core.fsmonitor", "x"], ["core.sshCommand", "x"], ["alias.st", "!x"], ["filter.f.clean", "x"]]) {
+    git(dir, ["config", k, v]);
+    expect(fingerprintDiff(before, gitCodeFingerprint(dir))).toHaveLength(1);
+    git(dir, ["config", "--unset", k]);
+    expect(fingerprintDiff(before, gitCodeFingerprint(dir))).toEqual([]);
+  }
+  git(dir, ["config", "branch.topic.remote", "origin"]);
+  git(dir, ["config", "core.hooksPath", "x"]);
+  expect(fingerprintDiff(before, gitCodeFingerprint(dir))).toHaveLength(1);
+  writeFileSync(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
+  expect(fingerprintDiff(before, gitCodeFingerprint(dir)).length).toBe(2);
+});
+
+test("the git fingerprint sees a code-running key hidden on a branch header's line", () => {
+  const dir = tmp();
+  git(dir, ["init", "-q"]);
+  const before = gitCodeFingerprint(dir);
+  // Git reads this one line as two sections, so it sets core.hooksPath.
+  appendFileSync(join(dir, ".git", "config"), '[branch "a"][core]hooksPath = /elsewhere/hooks\n');
+  expect(git(dir, ["config", "--file", join(dir, ".git", "config"), "core.hooksPath"])).toBe("/elsewhere/hooks");
+  expect(fingerprintDiff(before, gitCodeFingerprint(dir))).toHaveLength(1);
 });
