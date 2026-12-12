@@ -52,7 +52,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     issues: () => [],
     issueState: () => "CLOSED",
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
 }
 
@@ -817,3 +817,16 @@ test("advance: the plan call gets no schema, the build call gets the result sche
   expect(seen.some((c) => !c.plan && c.jsonSchema === resultJsonSchema)).toBe(true);
 });
 
+
+test("the Target's plugins reach every agent call", () => {
+  const s = setup({ agentText: result() });
+  const seen: (string[] | undefined)[] = [];
+  s.deps.agent = (opts) => {
+    seen.push(opts.plugins);
+    return agentRun(result());
+  };
+  const target = { ...s.target, plugins: ["/plugins/mine"] };
+  advance(start("t", target, "Add a thing", s.home, s.deps), target, s.home, s.deps);
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.every((p) => p?.[0] === "/plugins/mine")).toBe(true);
+});

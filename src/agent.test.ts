@@ -34,3 +34,9 @@ test("structured_output becomes the text; result is the fallback", () => {
   expect(readOutput(out({ result: "ignored", structured_output: obj })).text).toBe(JSON.stringify(obj));
   expect(readOutput(out({ result: "plain" })).text).toBe("plain");
 });
+
+test("each plugin becomes a --plugin-dir; none by default", () => {
+  expect(agentArgs(o)).not.toContain("--plugin-dir");
+  const args = agentArgs({ ...o, plugins: ["/p/a", "/p/b"] });
+  expect(args.filter((a, i) => args[i - 1] === "--plugin-dir")).toEqual(["/p/a", "/p/b"]);
+});
