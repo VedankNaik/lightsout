@@ -152,7 +152,7 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
   rec.pid = active ? process.pid : undefined;
   rec.host = active ? hostname() : undefined;
   rec.history.push({ state, at: new Date().toISOString() });
-  console.log(`${rec.history.at(-1)!.at} ${rec.task.source} ${rec.runId} -> ${state}${patch.reason ? `: ${patch.reason}` : ""}`);
+  console.log(`[${new Date().toTimeString().slice(0, 8)}] ${rec.task.source} ${rec.runId} -> ${state}${patch.reason ? `: ${patch.reason}` : ""}`);
   if (/^(github|azure-boards):/.test(rec.task.source)) {
     try {
       rec.statusCommentId = o.deps.post(o.target.path, rec.task.source, statusComment(state, rec), rec.statusCommentId) ?? rec.statusCommentId;
