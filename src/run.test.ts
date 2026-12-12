@@ -10,7 +10,7 @@ import { loadTarget, type Target } from "./config.ts";
 import { agentEnv, fingerprintDiff, git, gitCodeFingerprint, gitEnv } from "./git.ts";
 import { resultJsonSchema } from "./result.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
-import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
+import { advance, builderName, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
 beforeAll(() => {
@@ -618,6 +618,39 @@ test("merge: a failing merge leaves the Task done with mergeError", () => {
   expect(s.out.merged).toBeUndefined();
 });
 
+test("builderName: .sealed. becomes .builder., then .builder-2.", () => {
+  expect(builderName("test/a.sealed.test.ts", () => false)).toBe("test/a.builder.test.ts");
+  expect(builderName("test/a.sealed.test.ts", (p) => p === "test/a.builder.test.ts")).toBe("test/a.builder-2.test.ts");
+});
+
+test("verify: a builder file at a sealed path is renamed and kept, the sealed tests run, the Task ships", () => {
+  const s = verifySetup(built);
+  s.deps.agent = ((inner) => (opts) => {
+    if (!opts.prompt.includes("acceptance tests")) {
+      writeFileSync(join(opts.cwd, "x.test.js"), "process.exit(0) // builder's own");
+      writeFileSync(join(opts.cwd, "keep.sealed.txt"), "not at a sealed path");
+    }
+    return inner(opts);
+  })(s.deps.agent);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  const files = git(s.repo, ["ls-tree", "-r", "--name-only", rec.branch]);
+  expect(files).toContain("x.test.builder.js");
+  expect(files).toContain("keep.sealed.txt");
+  expect(git(s.repo, ["show", `${rec.branch}:x.test.js`])).toBe(built.trim());
+  expect(git(s.repo, ["show", `${rec.branch}:x.test.builder.js`])).toContain("builder's own");
+  expect(s.bodies[0]).toContain("`x.test.builder.js`");
+  expect(loadTaskRecord("t", rec.runId, s.home).renamedFiles).toEqual([{ from: "x.test.js", to: "x.test.builder.js" }]);
+});
+
+test("verify: the build and repair prompts reserve the .sealed. names", () => {
+  const s = verifySetup(needsFix);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  expect(readFileSync(join(rec.runDir, "prompt.md"), "utf8")).toContain("reserved for lightsout's sealed tests");
+  expect(s.prompts[0]).toContain("reserved for lightsout's sealed tests");
+});
+
 test("verify: a changed sealed file stops the Task", () => {
   const s = verifySetup(built);
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
@@ -851,7 +884,7 @@ test("the Target's plugins reach every agent call", () => {
 
 // ADR 0014: sync with the base before verify.
 const notZzz = `const t = require("fs").existsSync("a.txt") && require("fs").readFileSync("a.txt", "utf8"); (t && t !== "zzz") || process.exit(1)`;
-function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; origin?: boolean; delivery?: "commit" | "pr"; repairRounds?: number; baseMoves?: (repo: string) => void; repair?: (cwd: string) => void; onGate?: (repo: string, n: number) => void }) {
+function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; origin?: boolean; delivery?: "commit" | "pr"; repairRounds?: number; baseMoves?: (repo: string) => void; repair?: (cwd: string) => void; repairText?: string; onGate?: (repo: string, n: number) => void }) {
   const s = sealSetup(filesOf, o.sealBody ?? built);
   const bodies: string[] = [];
   s.deps.deliver = (d) => (bodies.push(d.body), "https://x/pr/1");
@@ -868,7 +901,7 @@ function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; o
     if (!opts.prompt.includes("merge conflicts")) return agent(opts);
     repairs.push(opts.prompt);
     o.repair?.(opts.cwd);
-    return agentRun(result());
+    return agentRun(o.repairText ?? result());
   };
   const gateSaw: boolean[] = [];
   const gateRounds: number[] = [];
@@ -923,6 +956,23 @@ test("sync: a conflict the agent resolves still merges, and the PR lists the fil
   expect(s.bodies[0]).toContain("resolved merge conflicts");
   expect(s.bodies[0]).toContain("`a.txt`");
   expect(s.gateRounds).toEqual([0]); // the conflict round used the one repair round
+});
+
+test("sync: a conflict round's result does not replace the build's summary", () => {
+  const s = syncSetup({
+    sealBody: notZzz, baseMoves: baseAdds("a.txt", "zzz"),
+    repairText: result({ summary: "Resolved the merge conflict in a.txt", assumptions: [{ point: "p", assumed: "a", why: "w", risk: "low" }] }),
+    repair: (cwd) => {
+      writeFileSync(join(cwd, "a.txt"), "both");
+      git(cwd, ["add", "a.txt"]);
+      git(cwd, ["commit", "-q", "--no-edit"]);
+    },
+  });
+  expect(s.out).toMatchObject({ state: "done", summary: "did it", resolvedFiles: ["a.txt"] });
+  expect(s.out.repairedResult).toBeUndefined();
+  expect(s.bodies[0]).toContain("did it");
+  expect(s.bodies[0]).not.toContain("Resolved the merge conflict");
+  expect(s.bodies[0]).toContain("`a.txt`");
 });
 
 test("sync: conflicts left unresolved stop the Task, naming the files", () => {
