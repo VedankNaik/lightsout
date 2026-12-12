@@ -44,6 +44,8 @@ const TaskRecord = z.object({
   resyncs: z.number().optional(),
   /** Files the agent resolved merge conflicts in. */
   resolvedFiles: z.array(z.string()).optional(),
+  /** Builder files moved off a sealed test's path. */
+  renamedFiles: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
   /** The last fetch of the base failed with this. */
   syncError: z.string().optional(),
   /** Why auto-merge was held for a person's look; the PR stays a draft. */
