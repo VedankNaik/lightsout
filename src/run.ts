@@ -478,7 +478,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         }
       };
       // ADR 0014: the Gate and sealed tests must run on the code that will land.
-      const synced = syncWithBase(rec, target, worktree, deps, (p) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema })), commitLeft);
+      const synced = syncWithBase(rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft);
       if (synced.reason) { outcome = stop(synced.reason); continue; }
       const gate = deps.gate({
         cwd: worktree,

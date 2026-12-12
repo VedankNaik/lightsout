@@ -884,7 +884,7 @@ test("the Target's plugins reach every agent call", () => {
 
 // ADR 0014: sync with the base before verify.
 const notZzz = `const t = require("fs").existsSync("a.txt") && require("fs").readFileSync("a.txt", "utf8"); (t && t !== "zzz") || process.exit(1)`;
-function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; origin?: boolean; delivery?: "commit" | "pr"; repairRounds?: number; baseMoves?: (repo: string) => void; repair?: (cwd: string) => void; onGate?: (repo: string, n: number) => void }) {
+function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; origin?: boolean; delivery?: "commit" | "pr"; repairRounds?: number; baseMoves?: (repo: string) => void; repair?: (cwd: string) => void; repairText?: string; onGate?: (repo: string, n: number) => void }) {
   const s = sealSetup(filesOf, o.sealBody ?? built);
   const bodies: string[] = [];
   s.deps.deliver = (d) => (bodies.push(d.body), "https://x/pr/1");
@@ -901,7 +901,7 @@ function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; o
     if (!opts.prompt.includes("merge conflicts")) return agent(opts);
     repairs.push(opts.prompt);
     o.repair?.(opts.cwd);
-    return agentRun(result());
+    return agentRun(o.repairText ?? result());
   };
   const gateSaw: boolean[] = [];
   const gateRounds: number[] = [];
@@ -956,6 +956,23 @@ test("sync: a conflict the agent resolves still merges, and the PR lists the fil
   expect(s.bodies[0]).toContain("resolved merge conflicts");
   expect(s.bodies[0]).toContain("`a.txt`");
   expect(s.gateRounds).toEqual([0]); // the conflict round used the one repair round
+});
+
+test("sync: a conflict round's result does not replace the build's summary", () => {
+  const s = syncSetup({
+    sealBody: notZzz, baseMoves: baseAdds("a.txt", "zzz"),
+    repairText: result({ summary: "Resolved the merge conflict in a.txt", assumptions: [{ point: "p", assumed: "a", why: "w", risk: "low" }] }),
+    repair: (cwd) => {
+      writeFileSync(join(cwd, "a.txt"), "both");
+      git(cwd, ["add", "a.txt"]);
+      git(cwd, ["commit", "-q", "--no-edit"]);
+    },
+  });
+  expect(s.out).toMatchObject({ state: "done", summary: "did it", resolvedFiles: ["a.txt"] });
+  expect(s.out.repairedResult).toBeUndefined();
+  expect(s.bodies[0]).toContain("did it");
+  expect(s.bodies[0]).not.toContain("Resolved the merge conflict");
+  expect(s.bodies[0]).toContain("`a.txt`");
 });
 
 test("sync: conflicts left unresolved stop the Task, naming the files", () => {
