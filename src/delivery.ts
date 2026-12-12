@@ -33,7 +33,7 @@ export function mergePr(repo: string, url: string, sha: string): void {
 
 /** Push the branch (`branch`, `pr`) and open a draft PR (`pr`). Returns the PR URL, if any; throws on failure. */
 export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktree: string; branch: string; base: string; task: string; body: string; workItem?: string }): string | undefined {
-  git(opts.worktree, ["push", "-u", "origin", opts.branch]);
+  git(opts.worktree, ["push", "origin", opts.branch]);
   if (opts.delivery !== "pr") return undefined;
   // GitHub rejects titles over 256 characters.
   const title = opts.task.split(/\r?\n/)[0].trim().slice(0, 256);
