@@ -871,3 +871,13 @@ test("the git fingerprint ignores branch upstream entries but not config that ru
   writeFileSync(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
   expect(fingerprintDiff(before, gitCodeFingerprint(dir)).length).toBe(2);
 });
+
+test("the git fingerprint sees a code-running key hidden on a branch header's line", () => {
+  const dir = tmp();
+  git(dir, ["init", "-q"]);
+  const before = gitCodeFingerprint(dir);
+  // Git reads this one line as two sections, so it sets core.hooksPath.
+  appendFileSync(join(dir, ".git", "config"), '[branch "a"][core]hooksPath = /elsewhere/hooks\n');
+  expect(git(dir, ["config", "--file", join(dir, ".git", "config"), "core.hooksPath"])).toBe("/elsewhere/hooks");
+  expect(fingerprintDiff(before, gitCodeFingerprint(dir))).toHaveLength(1);
+});
