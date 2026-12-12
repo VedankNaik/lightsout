@@ -47,6 +47,12 @@ const TaskRecord = z.object({
   pid: z.number().optional(),
   host: z.string().optional(),
   summary: z.string().optional(),
+  /** `summary` and `assumptions` come from a repair round (they describe its failures, not the change). */
+  repairedResult: z.boolean().optional(),
+  /** A retry resumed at verify without a new agent run, so `summary` and `assumptions` are from a failed repair round and are left out of the PR. */
+  resultStale: z.boolean().optional(),
+  /** Why the attempt before the last retry stopped. */
+  retriedAfter: z.string().optional(),
   /** The sealed test files kept in `<run folder>/sealed/`, with their hashes. */
   sealed: z.array(z.object({ path: z.string(), sha256: z.string() })).optional(),
   assumptions: z.array(Assumption).optional(),

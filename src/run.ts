@@ -201,7 +201,7 @@ export function retry(rec: TaskRecord, target: Target, home = join(homedir(), ".
   if (!existsSync(rec.worktree)) throw new Error(`Task ${rec.runId} cannot retry: its worktree is gone (${rec.worktree})`);
   const from = rec.history.at(-2)?.state ?? "intake";
   const o = { home, target, deps };
-  setState(rec, from, o, { reason: undefined });
+  setState(rec, from, o, { reason: undefined, retriedAfter: rec.reason, resultStale: from === "verify" && rec.repairedResult ? true : undefined });
   if (from === "build") {
     try {
       const parsed = parseResult((JSON.parse(readFileSync(join(rec.runDir, "agent.json"), "utf8")) as { result?: string }).result);
@@ -391,7 +391,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       // A repair round's result describes the code as it now is; one that doesn't parse keeps the previous summary and Assumptions.
       const keepResult = (a: AgentRun) => {
         const r = a.ok ? parseResult(a.text).result : undefined;
-        if (r) { rec.summary = r.summary; rec.assumptions = r.assumptions; writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(r.assumptions, null, 2)); }
+        if (r) { rec.summary = r.summary; rec.assumptions = r.assumptions; rec.repairedResult = true; rec.resultStale = undefined; writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(r.assumptions, null, 2)); }
         return a;
       };
       const gate = deps.gate({
@@ -459,7 +459,9 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         if (outcome === "committed" && target.delivery !== "commit") {
           const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
-          const body = prBody(rec.summary ?? "", allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined) +(issue ? `\nCloses #${issue}\n` : "");
+          const retryNote = rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "";
+          const stale = rec.resultStale;
+          const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined) +(issue ? `\nCloses #${issue}\n` : "");
           rec.head = git(worktree, ["rev-parse", "HEAD"]).trim();
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
         }
