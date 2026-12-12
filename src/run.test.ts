@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -1049,4 +1049,53 @@ test("the git fingerprint sees a code-running key hidden on a branch header's li
   appendFileSync(join(dir, ".git", "config"), '[branch "a"][core]hooksPath = /elsewhere/hooks\n');
   expect(git(dir, ["config", "--file", join(dir, ".git", "config"), "core.hooksPath"])).toBe("/elsewhere/hooks");
   expect(fingerprintDiff(before, gitCodeFingerprint(dir))).toHaveLength(1);
+});
+
+function freshSetup(fixes: boolean) {
+  const s = setup({ agentText: result(), commit: false });
+  s.target = { ...s.target, gate: [`node -e "require('fs').existsSync('inbox/f.md') || process.exit(1)"`] };
+  const prompts: string[] = [];
+  s.deps.agent = (opts) => {
+    if (opts.resume) {
+      prompts.push(opts.prompt);
+      if (fixes) git(opts.cwd, ["add", "-f", "inbox/f.md"]), git(opts.cwd, ["commit", "-q", "-m", "fix"]);
+      return agentRun(result());
+    }
+    mkdirSync(join(opts.cwd, "inbox"));
+    writeFileSync(join(opts.cwd, ".gitignore"), "inbox/\n");
+    writeFileSync(join(opts.cwd, "inbox", "f.md"), "x");
+    git(opts.cwd, ["add", "-A"]);
+    git(opts.cwd, ["commit", "-q", "-m", "work"]);
+    return agentRun(result());
+  };
+  const bodies: string[] = [];
+  s.deps.deliver = (d) => (bodies.push(d.body), "https://x/pr/1");
+  return { ...s, prompts, bodies };
+}
+
+test("fresh: a gitignored fixture fails the clean run, names the file, and the temporary worktree is gone", () => {
+  const s = freshSetup(false);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  const out = advance(rec, s.target, s.home, s.deps);
+  expect(out.state).toBe("stopped");
+  expect(out.reason).toContain("inbox/");
+  expect(s.prompts).toHaveLength(1);
+  expect(s.prompts[0]).toContain("inbox/");
+  expect(git(s.repo, ["worktree", "list"])).not.toContain("lightsout-fresh");
+});
+
+test("fresh: the repair round can fix it, and the PR says the clean checkout passed", () => {
+  const s = freshSetup(true);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  expect(s.bodies[0]).toContain("clean checkout");
+  expect(git(s.repo, ["worktree", "list"])).not.toContain("lightsout-fresh");
+});
+
+test("fresh: a normal build passes both runs without a repair round", () => {
+  const s = setup({ agentText: result() });
+  s.target = { ...s.target, setup: ["node -e \"1\""], gate: ["node -e \"require('fs').existsSync('a.txt') || process.exit(1)\""] };
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  expect(git(s.repo, ["worktree", "list"])).not.toContain("lightsout-fresh");
 });
