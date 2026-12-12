@@ -38,6 +38,14 @@ const TaskRecord = z.object({
   head: z.string().optional(),
   /** The PR was merged by lightsout (ADR 0012). */
   merged: z.boolean().optional(),
+  /** The base commit the Task branch was last synced with (ADR 0014); the merge hold diffs from it. */
+  syncedBase: z.string().optional(),
+  /** How often `ship` sent the Task back to `verify` because the base had moved. */
+  resyncs: z.number().optional(),
+  /** Files the agent resolved merge conflicts in. */
+  resolvedFiles: z.array(z.string()).optional(),
+  /** The last fetch of the base failed with this. */
+  syncError: z.string().optional(),
   /** Why auto-merge was held for a person's look; the PR stays a draft. */
   mergeHeld: z.string().optional(),
   /** Why the merge failed; the PR stays open. */

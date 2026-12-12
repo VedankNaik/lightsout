@@ -848,3 +848,122 @@ test("the Target's plugins reach every agent call", () => {
   expect(seen.length).toBeGreaterThan(0);
   expect(seen.every((p) => p?.[0] === "/plugins/mine")).toBe(true);
 });
+
+// ADR 0014: sync with the base before verify.
+const notZzz = `const t = require("fs").existsSync("a.txt") && require("fs").readFileSync("a.txt", "utf8"); (t && t !== "zzz") || process.exit(1)`;
+function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; origin?: boolean; delivery?: "commit" | "pr"; repairRounds?: number; baseMoves?: (repo: string) => void; repair?: (cwd: string) => void; onGate?: (repo: string, n: number) => void }) {
+  const s = sealSetup(filesOf, o.sealBody ?? built);
+  const bodies: string[] = [];
+  s.deps.deliver = (d) => (bodies.push(d.body), "https://x/pr/1");
+  s.target = { ...s.target, merge: true, delivery: o.delivery ?? "pr", caps: { ...s.target.caps, repairRounds: o.repairRounds ?? 1 } };
+  const origin = join(tmp(), "origin.git");
+  if (o.origin) {
+    git(s.repo, ["clone", "-q", "--bare", s.repo, origin]);
+    git(s.repo, ["remote", "add", "origin", origin]);
+    git(s.repo, ["fetch", "-q", "origin"]);
+  }
+  const agent = s.deps.agent;
+  const repairs: string[] = [];
+  s.deps.agent = (opts) => {
+    if (!opts.prompt.includes("merge conflicts")) return agent(opts);
+    repairs.push(opts.prompt);
+    o.repair?.(opts.cwd);
+    return agentRun(result());
+  };
+  const gateSaw: boolean[] = [];
+  const gateRounds: number[] = [];
+  s.deps.gate = (g) => {
+    gateSaw.push(existsSync(join(g.cwd, "b.test.ts")));
+    gateRounds.push(g.rounds);
+    o.onGate?.(s.repo, gateSaw.length);
+    return { ok: true, output: "gate output", costUsd: 0, reason: "" };
+  };
+  const merges: string[] = [];
+  s.deps.merge = (_r, url) => void merges.push(url);
+  const configBefore = readFileSync(join(s.repo, ".git", "config"), "utf8");
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.source = "text:x";
+  o.baseMoves?.(s.repo);
+  if (o.origin) git(s.repo, ["push", "-q", "origin", "main"]);
+  o.afterPush?.(s.repo);
+  const out = advance(rec, s.target, s.home, s.deps);
+  const configAfter = readFileSync(join(s.repo, ".git", "config"), "utf8");
+  return { ...s, bodies, origin, out, merges, repairs, gateSaw, gateRounds, configSame: configBefore === configAfter };
+}
+const baseAdds = (name: string, text = "x") => (repo: string) => {
+  writeFileSync(join(repo, name), text);
+  git(repo, ["add", "-A"]);
+  git(repo, ["commit", "-q", "-m", `base adds ${name}`]);
+};
+
+test("sync: a moved base is merged before the Gate; the files it gained are no false removed tests", () => {
+  const s = syncSetup({ origin: true, baseMoves: baseAdds("b.test.ts") });
+  expect(s.out).toMatchObject({ state: "done", merged: true, mergeHeld: undefined });
+  expect(s.gateSaw).toEqual([true]);
+  expect(s.merges).toEqual(["https://x/pr/1"]);
+  expect(s.out.syncedBase).toBe(git(s.repo, ["rev-parse", "origin/main"]));
+  expect(git(s.repo, ["ls-tree", "-r", "--name-only", s.out.branch])).toContain("b.test.ts");
+  expect(s.configSame).toBe(true);
+});
+
+test("sync: a conflict the agent resolves still merges, and the PR lists the files", () => {
+  const s = syncSetup({
+    sealBody: notZzz, baseMoves: baseAdds("a.txt", "zzz"),
+    repair: (cwd) => {
+      writeFileSync(join(cwd, "a.txt"), "both");
+      git(cwd, ["add", "a.txt"]);
+      git(cwd, ["commit", "-q", "--no-edit"]);
+    },
+  });
+  expect(s.repairs).toHaveLength(1);
+  expect(s.repairs[0]).toContain("a.txt");
+  expect(s.repairs[0]).toContain("both sides' intent");
+  expect(s.out).toMatchObject({ state: "done", merged: true, resolvedFiles: ["a.txt"] });
+  expect(s.out.mergeHeld).toBeUndefined();
+  expect(s.bodies[0]).toContain("resolved merge conflicts");
+  expect(s.bodies[0]).toContain("`a.txt`");
+  expect(s.gateRounds).toEqual([0]); // the conflict round used the one repair round
+});
+
+test("sync: conflicts left unresolved stop the Task, naming the files", () => {
+  const s = syncSetup({ sealBody: notZzz, baseMoves: baseAdds("a.txt", "zzz"), repair: () => {} });
+  expect(s.out.state).toBe("stopped");
+  expect(s.out.reason).toContain("a.txt");
+  expect(s.out.reason).toContain("unresolved");
+  expect(s.gateSaw).toEqual([]);
+  expect(git(s.out.worktree, ["status", "--porcelain"])).not.toContain("UU");
+});
+
+test("sync: with no repair rounds a conflict stops the Task", () => {
+  const s = syncSetup({ repairRounds: 0, sealBody: notZzz, baseMoves: baseAdds("a.txt", "zzz") });
+  expect(s.out.state).toBe("stopped");
+  expect(s.out.reason).toContain("a.txt");
+  expect(s.repairs).toEqual([]);
+});
+
+test("sync: a base that keeps moving goes back to verify twice, then ships with auto-merge held", () => {
+  const s = syncSetup({ onGate: (repo) => git(repo, ["commit", "-q", "--allow-empty", "-m", "moved"]) });
+  expect(s.gateSaw).toHaveLength(3);
+  expect(s.out).toMatchObject({ state: "done", mergeHeld: "base kept moving during verify", resyncs: 2 });
+  expect(s.merges).toEqual([]);
+  expect(s.out.history.map((h) => h.state)).toEqual(["intake", "seal", "build", "verify", "ship", "verify", "ship", "verify", "ship", "done"]);
+});
+
+test("sync: a failed fetch verifies on the base it has, says so in the PR, and holds auto-merge", () => {
+  const f = syncSetup({
+    origin: true,
+    afterPush: (repo) => git(repo, ["remote", "set-url", "origin", join(tmp(), "gone.git")]),
+  });
+  expect(f.out.state).toBe("done");
+  expect(f.gateSaw).toEqual([false]);
+  expect(f.out.mergeHeld).toMatch(/^not synced with the base: /);
+  expect(f.bodies[0]).toMatch(/not synced with the base: /);
+  expect(f.merges).toEqual([]);
+});
+
+test("sync: a commit-delivery Target with no origin syncs with its local base", () => {
+  const s = syncSetup({ delivery: "commit", baseMoves: baseAdds("b.test.ts") });
+  expect(s.out).toMatchObject({ state: "done", outcome: "committed" });
+  expect(s.gateSaw).toEqual([true]);
+  expect(git(s.repo, ["ls-tree", "-r", "--name-only", s.out.branch])).toContain("b.test.ts");
+});

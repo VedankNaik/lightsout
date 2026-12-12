@@ -6,12 +6,13 @@ import { runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
-import { fingerprintDiff, git, gitCodeFingerprint } from "./git.ts";
+import { fingerprintDiff, git, gitCodeFingerprint, gitOk } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { mergeHoldReason, parseNameStatus } from "./hold.ts";
 import { ping, pingText } from "./notify.ts";
 import { parseResult, resultJsonSchema, SealFiles, sealFilesJsonSchema } from "./result.ts";
 import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
+import { fetchBase, mergeBase, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 
 export type Outcome = "committed" | "no-changes" | "failed" | "stopped" | "waiting";
@@ -162,6 +163,72 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
   }
   sendPing(rec, state, o);
   saveTask(rec, o.home);
+}
+
+const SEALED_COMMIT = "Add sealed acceptance tests";
+
+/** A progress line for a step that is not a state change. */
+const log = (rec: TaskRecord, text: string) => console.log(`[${new Date().toTimeString().slice(0, 8)}] ${rec.task.source} ${rec.runId} ${text}`);
+
+/** What the PR body says about the sync with the base. */
+function syncNotes(rec: TaskRecord): string {
+  const parts: string[] = [];
+  if (rec.syncError) parts.push(`not synced with the base: ${rec.syncError}`);
+  if (rec.resolvedFiles?.length) parts.push(`The agent resolved merge conflicts with the base in:\n\n${rec.resolvedFiles.map((f) => `- \`${f}\``).join("\n")}`);
+  return parts.length ? `## Sync with the base\n\n${parts.join("\n\n")}\n\n` : "";
+}
+
+const conflictPrompt = (base: string, files: string[]) => `lightsout merged the current ${base} into your branch and the merge conflicts. The merge is in progress in the worktree. Resolve the conflicts in these files, keeping both sides' intent (the Task's changes and what ${base} gained), then stage them and commit the merge. Leave no conflict markers. End with the same JSON result as before.
+
+${files.map((f) => `- ${f}`).join("\n")}
+`;
+
+/**
+ * ADR 0014: fetch and merge the Target's base into the Task branch at the start of verify. A conflict starts repair rounds
+ * (counted against caps.repairRounds); conflicts left unresolved stop the Task. A failed fetch is recorded, never fatal.
+ * Records the base commit merged in `rec.syncedBase`. Returns the reason to stop, or "" and the repair rounds used.
+ */
+function syncWithBase(rec: TaskRecord, target: Target, worktree: string, deps: Deps, repair: (prompt: string) => AgentRun, commitLeft: () => void): { reason: string; rounds: number } {
+  const fail = (reason: string) => ({ reason, rounds: 0 });
+  rec.syncError = fetchBase(worktree) || undefined;
+  if (rec.syncError) log(rec, `verify: not synced with ${target.base}: ${rec.syncError}`);
+  let sha: string;
+  try {
+    sha = refSha(worktree, rec.base);
+  } catch (e) {
+    rec.syncError ||= `base ${rec.base} not found: ${(e as Error).message}`;
+    return { reason: "", rounds: 0 };
+  }
+  if (sha === rec.syncedBase) return { reason: "", rounds: 0 };
+  commitLeft();
+  const m = mergeBase(worktree, sha, target.base);
+  if (m.kind === "error") {
+    rec.syncError = m.error;
+    log(rec, `verify: not synced with ${target.base}: ${m.error}`);
+    return { reason: "", rounds: 0 };
+  }
+  let rounds = 0;
+  if (m.kind === "conflict") {
+    let left = m.files;
+    while (left.length && rounds < target.caps.repairRounds && rec.sessionId) {
+      rounds++;
+      const a = repair(conflictPrompt(target.base, left));
+      if (!a.ok) return fail(`merge conflict repair round ${rounds}: ${a.reason}`);
+      rec.sessionId = a.sessionId ?? rec.sessionId;
+      left = unresolvedAfterRepair(worktree, sha, left);
+    }
+    if (left.length) {
+      gitOk(worktree, ["merge", "--abort"]);
+      const why = !rec.sessionId ? "the agent has no session to resume" : rounds ? "still unresolved after the repair rounds" : "no repair rounds allowed";
+      return fail(`merging ${target.base} into the Task conflicts and ${why}: ${left.join(", ")}`);
+    }
+    rec.resolvedFiles = [...new Set([...(rec.resolvedFiles ?? []), ...m.files])];
+    log(rec, `verify: resolved conflicts in ${m.files.join(", ")}`);
+  } else if (m.kind === "merged") {
+    log(rec, `verify: synced with ${target.base} (${m.commits} commit${m.commits === 1 ? "" : "s"})`);
+  }
+  rec.syncedBase = sha;
+  return { reason: "", rounds };
 }
 
 /** Load the Task, make the worktree and save the record in `intake`. */
@@ -394,22 +461,25 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         if (r) { rec.summary = r.summary; rec.assumptions = r.assumptions; rec.repairedResult = true; rec.resultStale = undefined; writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(r.assumptions, null, 2)); }
         return a;
       };
-      const gate = deps.gate({
-        cwd: worktree,
-        base,
-        gate: target.gate,
-        rounds: target.caps.repairRounds,
-        sessionId: rec.sessionId,
-        repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
-      });
-      writeFileSync(join(runDir, "gate.log"), gate.output);
-      if (!gate.ok) { outcome = stop(gate.reason); continue; }
       const commitLeft = () => {
         if (git(worktree, ["status", "--porcelain"])) {
           git(worktree, ["add", "-A"]);
           git(worktree, ["commit", "-q", "-m", `chore: commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
         }
       };
+      // ADR 0014: the Gate and sealed tests must run on the code that will land.
+      const synced = syncWithBase(rec, target, worktree, deps, (p) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema })), commitLeft);
+      if (synced.reason) { outcome = stop(synced.reason); continue; }
+      const gate = deps.gate({
+        cwd: worktree,
+        base,
+        gate: target.gate,
+        rounds: Math.max(0, target.caps.repairRounds - synced.rounds),
+        sessionId: rec.sessionId,
+        repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
+      });
+      writeFileSync(join(runDir, "gate.log"), gate.output);
+      if (!gate.ok) { outcome = stop(gate.reason); continue; }
       commitLeft();
       if (target.sealed && rec.sealed?.length) {
         const files = rec.sealed.map((f) => f.path);
@@ -449,11 +519,29 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           copyFileSync(join(runDir, "sealed", f), join(worktree, f));
         }
         git(worktree, ["add", "--", ...files]);
-        git(worktree, ["commit", "-q", "-m", "Add sealed acceptance tests", "--", ...files]);
+        git(worktree, ["commit", "-q", "-m", SEALED_COMMIT, "--", ...files]);
       }
       setState(rec, "ship", o);
     } else if (rec.state === "ship") {
       const issue = issueOf(rec.task);
+      let syncHold: string | undefined = rec.syncError ? `not synced with the base: ${rec.syncError}` : undefined;
+      if (rec.syncedBase && !rec.syncError) {
+        // The base may have moved while verify ran: check the merged result again, up to 2 times.
+        const err = fetchBase(worktree);
+        let now = "";
+        try { now = refSha(worktree, base); } catch { /* keep the last sync */ }
+        if (!err && now && now !== rec.syncedBase) {
+          if ((rec.resyncs ?? 0) < 2) {
+            rec.resyncs = (rec.resyncs ?? 0) + 1;
+            // The sealed tests are copied in again by verify.
+            if (rec.sealed?.length && git(worktree, ["log", "-1", "--format=%s"]) === SEALED_COMMIT) git(worktree, ["reset", "-q", "--hard", "HEAD~1"]);
+            log(rec, `ship: ${target.base} moved, back to verify`);
+            setState(rec, "verify", o);
+            continue;
+          }
+          syncHold = "base kept moving during verify";
+        }
+      }
       outcome = Number(git(worktree, ["rev-list", "--count", `${base}..HEAD`])) > 0 ? "committed" : "no-changes";
       try {
         if (outcome === "committed" && target.delivery !== "commit") {
@@ -461,7 +549,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
           const retryNote = rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "";
           const stale = rec.resultStale;
-          const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined) +(issue ? `\nCloses #${issue}\n` : "");
+          const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec)) +(issue ? `\nCloses #${issue}\n` : "");
           rec.head = git(worktree, ["rev-parse", "HEAD"]).trim();
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
         }
@@ -474,7 +562,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       // Risky changes (dependencies, CI, agent instructions, removed tests) get a person's look first; list them before the worktree goes.
       if (canMerge) {
         try {
-          rec.mergeHeld = mergeHoldReason(parseNameStatus(git(worktree, ["diff", "--name-status", "-z", "--no-renames", base, rec.head!])));
+          rec.mergeHeld = syncHold ?? mergeHoldReason(parseNameStatus(git(worktree, ["diff", "--name-status", "-z", "--no-renames", rec.syncedBase ?? base, rec.head!])));
         } catch (e) {
           rec.mergeHeld = `could not list the changed files: ${((e as { stderr?: string }).stderr || (e as Error).message).trim()}`;
         }
