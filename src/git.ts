@@ -35,6 +35,23 @@ export const agentEnv: NodeJS.ProcessEnv = {
   GIT_CONFIG_VALUE_2: "",
 };
 
+/**
+ * A git config without its `[branch "…"]` sections. Pushing or deleting a branch (by lightsout, another Task or a person)
+ * adds or removes these; they hold upstream tracking only and run no code.
+ */
+export function withoutBranchSections(text: string): string {
+  let skipping = false;
+  return text
+    .split(/\r?\n/)
+    .filter((line) => {
+      const header = /^\s*\[\s*([^\s\]"]+)/.exec(line);
+      if (header) skipping = header[1].toLowerCase() === "branch";
+      return !skipping;
+    })
+    .join("\n")
+    .trimEnd();
+}
+
 /** path -> sha256 of the common git dir's `config` and every file under `hooks/`, to spot what an agent planted. */
 export function gitCodeFingerprint(cwd: string): Map<string, string> {
   const common = resolve(cwd, git(cwd, ["rev-parse", "--git-common-dir"]));
@@ -43,7 +60,8 @@ export function gitCodeFingerprint(cwd: string): Map<string, string> {
   const walk = (d: string) => {
     for (const e of readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk : add)(join(d, e.name));
   };
-  if (existsSync(join(common, "config"))) add(join(common, "config"));
+  const config = join(common, "config");
+  if (existsSync(config)) out.set(config, createHash("sha256").update(withoutBranchSections(readFileSync(config, "utf8"))).digest("hex"));
   if (existsSync(join(common, "hooks"))) walk(join(common, "hooks"));
   // The agent sees this path in its env, so a hook planted here would run in lightsout's own git.
   walk(noHooks);
