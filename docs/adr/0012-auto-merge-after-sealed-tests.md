@@ -1,5 +1,7 @@
 # Auto-merge per Target, only after sealed tests pass
 
+Amended by ADR 0014: the Gate and sealed tests run after the Task branch is synced with its base, so what passed is what merges.
+
 A Target can set `merge: true`. Then lightsout marks the draft PR ready and merges it itself, but only when the Gate passed and the Task's sealed tests ran and passed. A Task without sealed tests stays a draft PR for a person to review, even on a merging Target.
 
 The user turned this on for `today`, a personal Target, on 2026-12-06. Work Targets stay review-only. Sealed tests are the check written without the builder's input (ADR 0006). Without them, the only evidence is the builder's own tests, and reviews of lightsout's PRs found real bugs in about half of them.
