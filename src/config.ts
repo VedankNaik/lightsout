@@ -1,7 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import { Channel } from "./notify.ts";
+
+function firstWord(command: string): string {
+  const m = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? "") : "";
+}
 
 export const Target = z.object({
   path: z.string(),
@@ -19,6 +24,8 @@ export const Target = z.object({
   merge: z.boolean().default(false),
   // Repo-relative paths whose change holds the merge (ADR 0012); a trailing "/" means everything under that folder. Read from this Target file, never from the worktree.
   hold: z.array(z.string()).default([]),
+  // ADR 0006: a shell command line for the private check, run in the fresh checkout after the Gate and sealed tests. Read from this Target file, never from the worktree.
+  privateCheck: z.string().optional(),
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),
@@ -35,6 +42,14 @@ export const Target = z.object({
       repairRounds: z.number().int().nonnegative().default(2),
     })
     .prefault({}),
+}).superRefine((t, ctx) => {
+  if (t.privateCheck === undefined) return;
+  const first = firstWord(t.privateCheck);
+  if (!first) { ctx.addIssue({ code: "custom", path: ["privateCheck"], message: "privateCheck is empty" }); return; }
+  // A relative path with a separator is resolved in the checkout, which is the Target's own code.
+  const rel = relative(resolve(t.path), resolve(first));
+  const inside = isAbsolute(first) ? !rel.startsWith("..") && !isAbsolute(rel) : /[\\/]/.test(first);
+  if (inside) ctx.addIssue({ code: "custom", path: ["privateCheck"], message: `privateCheck must live outside the Target's path, which the agent controls: ${first}` });
 });
 export type Target = z.infer<typeof Target>;
 

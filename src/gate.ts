@@ -3,15 +3,17 @@ import type { AgentRun } from "./agent.ts";
 import { tidyFiles } from "./tidy.ts";
 import { agentEnv } from "./git.ts";
 
-/** Runs shell commands in cwd, stopping at the first failure. */
-export function runCommands(cwd: string, commands: string[]): { ok: boolean; output: string } {
+/** Runs shell commands in cwd, stopping at the first failure. `status` is the exit code of the failing (or last) command; null when it was killed or never started. */
+export function runCommands(cwd: string, commands: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): { ok: boolean; output: string; status: number | null } {
   let output = "";
+  let status: number | null = 0;
   for (const command of commands) {
-    const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: agentEnv, maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: opts.env ? { ...agentEnv, ...opts.env } : agentEnv, maxBuffer: 64 * 1024 * 1024, timeout: opts.timeoutMs });
     output += `$ ${command}\n${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `${r.error.message}\n` : ""}`;
-    if (r.status !== 0) return { ok: false, output };
+    status = r.error ? null : r.status;
+    if (r.status !== 0) return { ok: false, output, status };
   }
-  return { ok: true, output };
+  return { ok: true, output, status };
 }
 
 const repairPrompt = (output: string) => `lightsout ran the Gate after you finished and it failed. Fix the code so it passes, commit, and end with the same JSON result as before.

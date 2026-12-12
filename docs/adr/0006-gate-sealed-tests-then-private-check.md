@@ -15,3 +15,5 @@ A Delivery can be marked ready only if both pass. No surveyed tool combines a se
 - **An LLM judge decides "done"** (Mastra, Warp): rejected, because it can't be enforced.
 
 Amended by ADR 0008: with no sandbox, "outside the sandbox" means in lightsout's process, after the agent has exited.
+
+Amended by lightsout #86: the private check is a command named in the Target file, run in the fresh checkout of ADR 0015; exit 0 accepted, 1 repair, 2 refused, anything else refused.
