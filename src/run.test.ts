@@ -10,7 +10,7 @@ import { loadTarget, type Target } from "./config.ts";
 import { agentEnv, fingerprintDiff, git, gitCodeFingerprint, gitEnv } from "./git.ts";
 import { resultJsonSchema } from "./result.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
-import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
+import { advance, builderName, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
 
 beforeAll(() => {
@@ -616,6 +616,39 @@ test("merge: a failing merge leaves the Task done with mergeError", () => {
   const s = mergeSetup({ merge: true, sealed: true, fails: true });
   expect(s.out).toMatchObject({ state: "done", pr: "https://x/pr/1", mergeError: "not mergeable" });
   expect(s.out.merged).toBeUndefined();
+});
+
+test("builderName: .sealed. becomes .builder., then .builder-2.", () => {
+  expect(builderName("test/a.sealed.test.ts", () => false)).toBe("test/a.builder.test.ts");
+  expect(builderName("test/a.sealed.test.ts", (p) => p === "test/a.builder.test.ts")).toBe("test/a.builder-2.test.ts");
+});
+
+test("verify: a builder file at a sealed path is renamed and kept, the sealed tests run, the Task ships", () => {
+  const s = verifySetup(built);
+  s.deps.agent = ((inner) => (opts) => {
+    if (!opts.prompt.includes("acceptance tests")) {
+      writeFileSync(join(opts.cwd, "x.test.js"), "process.exit(0) // builder's own");
+      writeFileSync(join(opts.cwd, "keep.sealed.txt"), "not at a sealed path");
+    }
+    return inner(opts);
+  })(s.deps.agent);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  const files = git(s.repo, ["ls-tree", "-r", "--name-only", rec.branch]);
+  expect(files).toContain("x.test.builder.js");
+  expect(files).toContain("keep.sealed.txt");
+  expect(git(s.repo, ["show", `${rec.branch}:x.test.js`])).toBe(built.trim());
+  expect(git(s.repo, ["show", `${rec.branch}:x.test.builder.js`])).toContain("builder's own");
+  expect(s.bodies[0]).toContain("`x.test.builder.js`");
+  expect(loadTaskRecord("t", rec.runId, s.home).renamedFiles).toEqual([{ from: "x.test.js", to: "x.test.builder.js" }]);
+});
+
+test("verify: the build and repair prompts reserve the .sealed. names", () => {
+  const s = verifySetup(needsFix);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  expect(readFileSync(join(rec.runDir, "prompt.md"), "utf8")).toContain("reserved for lightsout's sealed tests");
+  expect(s.prompts[0]).toContain("reserved for lightsout's sealed tests");
 });
 
 test("verify: a changed sealed file stops the Task", () => {

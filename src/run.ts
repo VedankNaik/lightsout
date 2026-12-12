@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runAgent, type AgentRun } from "./agent.ts";
@@ -33,6 +33,7 @@ const CONTRACT = `
 
 - Work only in this repository.
 - Commit your work in small commits with clear messages. Never push.
+- Files named \`*.sealed.*\` are reserved for lightsout's sealed tests: never create, edit or delete one. Name your own tests differently (for example \`<feature>.test.ts\`).
 - Your last message must be only this JSON object, nothing else:
   {"summary": "what you did", "assumptions": [{"point": "the open point", "assumed": "what you assumed", "why": "why", "risk": "low" | "high"}], "question": {"text": "only if you cannot go on", "risk": "low" | "high", "default": "the answer you recommend"}}
   List every decision you took on an open point as an assumption (use [] if none). Set "question" only if you cannot continue; the Run then waits for a reply. Give the question's risk ("low" only if a wrong guess is cheap to undo) and your recommended default; if nobody answers in time, a low-risk question goes ahead with its default, a high-risk one keeps waiting. Without a valid JSON result the Run stops.
@@ -165,6 +166,14 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
   saveTask(rec, o.home);
 }
 
+/** Where a builder's file at a sealed test's path moves to: `.sealed.` becomes `.builder.`, then `.builder-2.` if taken. */
+export function builderName(path: string, taken: (p: string) => boolean): string {
+  const make = (tag: string) => (/\.sealed\./.test(path) ? path.replace(/\.sealed\./, `.${tag}.`) : path.replace(/(\.[^./\\]+)?$/, (ext) => `.${tag}${ext}`));
+  let to = make("builder");
+  for (let n = 2; taken(to); n++) to = make(`builder-${n}`);
+  return to;
+}
+
 const SEALED_COMMIT = "Add sealed acceptance tests";
 
 /** A progress line for a step that is not a state change. */
@@ -174,6 +183,7 @@ const log = (rec: TaskRecord, text: string) => console.log(`[${new Date().toTime
 function syncNotes(rec: TaskRecord): string {
   const parts: string[] = [];
   if (rec.syncError) parts.push(`not synced with the base: ${rec.syncError}`);
+  if (rec.renamedFiles?.length) parts.push(`The build had its own files at sealed test paths; lightsout renamed them:\n\n${rec.renamedFiles.map((r) => `- \`${r.from}\` → \`${r.to}\``).join("\n")}`);
   if (rec.resolvedFiles?.length) parts.push(`The agent resolved merge conflicts with the base in:\n\n${rec.resolvedFiles.map((f) => `- \`${f}\``).join("\n")}`);
   return parts.length ? `## Sync with the base\n\n${parts.join("\n\n")}\n\n` : "";
 }
@@ -484,25 +494,36 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       if (target.sealed && rec.sealed?.length) {
         const files = rec.sealed.map((f) => f.path);
         // Copy the sealed files in, check hashes, run them, and take them out again so a repair round can't edit them.
+        // Only what check() copied in is removed, never a file that was there before.
+        let copied: string[] = [];
         const check = () => {
+          copied = [];
           for (const f of rec.sealed!) {
             const dest = join(worktree, f.path);
-            // Sealed files are removed after every check, so anything here is the builder's own file.
-            if (existsSync(dest)) return { ok: false, output: "", reason: `the build has its own file at a sealed test's path: ${f.path}` };
+            // A builder file at a sealed path is renamed and kept (x.sealed.test.ts -> x.builder.test.ts, then x.builder-2.test.ts).
+            if (existsSync(dest)) {
+              const to = builderName(f.path, (p) => existsSync(join(worktree, p)) || rec.sealed!.some((s) => s.path === p));
+              renameSync(dest, join(worktree, to));
+              git(worktree, ["add", "-A", "--", f.path, to]);
+              git(worktree, ["commit", "-q", "-m", `chore: rename the build's file at a sealed test's path\n\nlightsout run ${rec.runId}`, "--", f.path, to]);
+              rec.renamedFiles = [...(rec.renamedFiles ?? []), { from: f.path, to }];
+              saveTask(rec, o.home);
+            }
             mkdirSync(dirname(dest), { recursive: true });
             copyFileSync(join(runDir, "sealed", f.path), dest);
+            copied.push(f.path);
             if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
           }
           const run = runCommands(worktree, [target.sealed!.run.replaceAll("{files}", files.map((f) => `"${f}"`).join(" "))]);
           writeFileSync(join(runDir, "sealed.log"), run.output);
           return { ...run, reason: "" };
         };
-        const remove = () => files.forEach((f) => rmSync(join(worktree, f), { force: true }));
+        const remove = () => copied.forEach((f) => rmSync(join(worktree, f), { force: true }));
         let sealedRun = check();
         remove();
         for (let round = 1; !sealedRun.ok && !sealedRun.reason; round++) {
           if (round > target.caps.repairRounds || !rec.sessionId) { sealedRun.reason = "sealed tests still failing after the repair rounds"; break; }
-          const prompt = `lightsout ran sealed acceptance tests after you finished and they failed. You can't see the tests; fix the code so they pass, commit, and end with the same JSON result as before.\n\n${sealedRun.output.slice(-20_000)}`;
+          const prompt = `lightsout ran sealed acceptance tests after you finished and they failed. You can't see the tests; fix the code so they pass. Files named \`*.sealed.*\` are reserved for lightsout's sealed tests: never create, edit or delete one. Commit, and end with the same JSON result as before.\n\n${sealedRun.output.slice(-20_000)}`;
           const a = keepResult(deps.agent({ ...agentOpts, prompt, resume: rec.sessionId, jsonSchema: resultJsonSchema }));
           if (!a.ok) { sealedRun.reason = `sealed repair round ${round}: ${a.reason}`; break; }
           rec.sessionId = a.sessionId ?? rec.sessionId;
