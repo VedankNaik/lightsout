@@ -20,6 +20,12 @@ test("hold: removed tests only when deleted", () => {
   expect(mergeHoldReason([M("src/a.test.ts"), { status: "A", path: "test/new.ts" }])).toBeUndefined();
 });
 
+test("hold: test or build config in any folder", () => {
+  const names = ["vitest.config.ts", "vitest.workspace.ts", "jest.config.js", "playwright.config.ts", "tsconfig.json", "tsconfig.build.json", ".mocharc.json", "pytest.ini", "conftest.py", "setup.cfg", "tox.ini", "pyproject.toml", ".eslintrc.cjs", "eslint.config.js"];
+  for (const p of [...names, "apps/web/vitest.config.ts"]) expect(mergeHoldReason([M(p)])).toBe(`touches test or build config: ${p}`);
+  expect(mergeHoldReason([M("src/a.ts"), M("src/a.test.ts"), M("tsconfig-notes.md")])).toBeUndefined();
+});
+
 test("hold: a clean change and no change merge", () => {
   expect(mergeHoldReason([M("src/a.ts"), { status: "A", path: "README.md" }, { status: "D", path: "src/old.ts" }])).toBeUndefined();
   expect(mergeHoldReason([])).toBeUndefined();
