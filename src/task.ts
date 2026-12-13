@@ -65,7 +65,9 @@ const TaskRecord = z.object({
   resultStale: z.boolean().optional(),
   /** Why the attempt before the last retry stopped. */
   retriedAfter: z.string().optional(),
-  /** How often `watch` retried the Task after a Claude usage limit stopped it. */
+  /** How often `watch` retried the Task after a usage limit or network stop. */
+  autoRetries: z.number().optional(),
+  /** Old name of `autoRetries`; still read when `autoRetries` is missing. */
   limitRetries: z.number().optional(),
   /** The sealed test files kept in `<run folder>/sealed/`, with their hashes. */
   sealed: z.array(z.object({ path: z.string(), sha256: z.string() })).optional(),
