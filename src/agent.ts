@@ -20,7 +20,8 @@ export type AgentRun = {
 
 /** The claude arguments for one Run. A resume doesn't restore the isolation flags, so every call gets them. */
 export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: number; resume?: string; plan?: boolean; jsonSchema?: object; plugins?: string[] }): string[] {
-  const args = ["-p", "--output-format", "json", "--model", o.model];
+  // stream-json (it needs --verbose) lets the wrapper show each tool call in the Activity feed; the wrapper prints only the result event.
+  const args = ["-p", "--output-format", "stream-json", "--verbose", "--model", o.model];
   if (o.resume) args.push("--resume", o.resume);
   args.push("--max-turns", String(o.maxTurns), "--max-budget-usd", String(o.maxBudgetUsd));
   // Nobody is there to answer prompts; lightsout, not the agent, pushes. Skipping permissions would defeat plan mode.
@@ -55,10 +56,13 @@ export function runAgent(o: {
   jsonSchema?: object;
   /** Plugin folders the Target opted in to. */
   plugins?: string[];
+  /** Where tool calls go as Activities: the Target's feed in home, each line starting with prefix. */
+  feed?: { home: string; target: string; prefix: string };
 }): AgentRun {
   const args = agentArgs(o);
   // The wrapper owns the timer: spawnSync's timeout would kill claude but not the processes it started (dev servers).
-  const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), "claude", ...args], {
+  const feed = o.feed ? ["--feed", o.feed.home, o.feed.target, o.feed.prefix] : [];
+  const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), ...feed, "claude", ...args], {
     cwd: o.cwd,
     input: o.prompt,
     encoding: "utf8",
@@ -75,7 +79,7 @@ export function runAgent(o: {
   return { ...base, ...readOutput(r.stdout, r.status) };
 }
 
-/** Read claude's `--output-format json` output. With a schema the validated object is in `structured_output`; its JSON becomes `text`. */
+/** Read claude's result event (the `--output-format json` object, which the wrapper picks out of `stream-json`). With a schema the validated object is in `structured_output`; its JSON becomes `text`. */
 export function readOutput(stdout: string, status: number | null = 0): Omit<AgentRun, "stdout" | "stderr"> {
   let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string; structured_output?: unknown; num_turns?: number };
   try {

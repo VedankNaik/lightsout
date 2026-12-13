@@ -1,4 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
+import { isAbsolute, relative } from "node:path";
+import { createInterface } from "node:readline";
+import { appendActivity } from "./activity.ts";
 
 /** Exit code when the wall-clock timer fired. */
 export const TIMEOUT_EXIT = 124;
@@ -17,11 +20,51 @@ function killTree(pid: number): void {
   } else spawnSync(k.command, k.args, { stdio: "ignore" });
 }
 
-/** Usage: node agent-runner.ts <timeoutMs> <command> [args...]. Runs the command with stdio passed through. */
+const summarized = ["file_path", "command", "pattern", "description", "url", "query", "path"];
+
+/** One line of claude's `stream-json` output: an Activity per tool call ("Edit src/a.ts", "Bash pnpm test"), and the result event as is. */
+export function readEvent(line: string, cwd: string): { tools: string[]; result?: string } {
+  let e: { type?: string; message?: { content?: { type: string; name?: string; input?: Record<string, unknown> }[] } };
+  try {
+    e = JSON.parse(line);
+  } catch {
+    return { tools: [] };
+  }
+  if (e.type === "result") return { tools: [], result: line };
+  if (e.type !== "assistant") return { tools: [] };
+  const tools = (e.message?.content ?? [])
+    .filter((c) => c.type === "tool_use" && c.name !== "StructuredOutput")
+    .map((c) => {
+      const key = summarized.find((k) => typeof c.input?.[k] === "string");
+      if (!key) return c.name!;
+      let v = (c.input![key] as string).split("\n")[0];
+      if (key === "file_path" || key === "path") {
+        const rel = relative(cwd, v);
+        if (rel && !rel.startsWith("..") && !isAbsolute(rel)) v = rel.replaceAll("\\", "/");
+      }
+      return `${c.name} ${v.slice(0, 100)}`;
+    });
+  return { tools };
+}
+
+/**
+ * Usage: node agent-runner.ts <timeoutMs> [--feed <home> <target> <prefix>] <command> [args...].
+ * Runs claude with stdin passed through, reads its `stream-json` output, writes each tool call to the Target's Activity feed
+ * as "<prefix> <tool>", and prints only the last result event, which is what `--output-format json` would have printed.
+ */
 if (import.meta.main) {
-  const [ms, command, ...args] = process.argv.slice(2);
+  let [ms, ...rest] = process.argv.slice(2);
+  let feed: string[] | undefined;
+  if (rest[0] === "--feed") [feed, rest] = [rest.slice(1, 4), rest.slice(4)];
+  const [command, ...args] = rest;
   // detached makes the child a process group leader, so process.kill(-pid) reaches its descendants.
-  const child = spawn(command, args, { stdio: "inherit", detached: process.platform !== "win32" });
+  const child = spawn(command, args, { stdio: ["inherit", "pipe", "inherit"], detached: process.platform !== "win32" });
+  let result = "";
+  createInterface({ input: child.stdout! }).on("line", (line) => {
+    const e = readEvent(line, process.cwd());
+    if (e.result) result = e.result;
+    if (feed) for (const t of e.tools) appendActivity(feed[0], feed[1], `${feed[2]} ${t}`);
+  });
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -33,6 +76,6 @@ if (import.meta.main) {
   });
   child.on("close", (code) => {
     clearTimeout(timer);
-    process.exit(timedOut ? TIMEOUT_EXIT : (code ?? 1));
+    process.stdout.write(result, () => process.exit(timedOut ? TIMEOUT_EXIT : (code ?? 1)));
   });
 }

@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { State, TaskRecord } from "./task.ts";
+import { STATES, type State, type TaskRecord } from "./task.ts";
 
-const on = z.array(z.enum(["waiting", "done", "stopped"])).default(["waiting", "done", "stopped"]);
+const on = z.array(z.enum(STATES)).default(["waiting", "done", "stopped"]);
 
 /** One place a ping can go. Secrets are never here, only the names of the env vars that hold them. */
 export const Channel = z.discriminatedUnion("kind", [
