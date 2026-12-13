@@ -578,9 +578,9 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       }
       // Sealed test strength: informs the PR only, never the outcome.
       rec.mutation = undefined;
-      if (target.sealed && rec.sealed?.length && target.sealed.mutants > 0) {
+      if (target.sealed && rec.sealed?.length && (target.sealed.mutants ?? 10) > 0) {
         try {
-          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants });
+          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
         } catch (e) {
           log(rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
         }
