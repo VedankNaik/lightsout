@@ -9,12 +9,18 @@ import { initTarget } from "./init.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound } from "./run.ts";
 import { defaultHome, loadTaskRecord, statusLines } from "./task.ts";
-import { activityFile } from "./activity.ts";
+import { activityFile, appendActivity } from "./activity.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 if (existsSync(join(root, ".env"))) process.loadEnvFile(join(root, ".env"));
 
 const [command, targetName, ...words] = process.argv.slice(2);
+// A crash goes to the Target's feed as one line: a scheduled round runs in a console nobody sees.
+process.on("uncaughtException", (e) => {
+  if (targetName) appendActivity(defaultHome(), targetName, `${command} crashed: ${(e.stack ?? String(e)).split("\n").slice(0, 3).map((l) => l.trim()).join(" | ")}`);
+  console.error(e);
+  process.exit(1);
+});
 if (command === "status") {
   const lines = statusLines(targetName);
   console.log(lines.length ? lines.join("\n") : "no open Tasks");
