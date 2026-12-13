@@ -319,7 +319,8 @@ export function start(targetName: string, target: Target, ref: string, home = jo
   mkdirSync(runDir, { recursive: true });
   const base = baseRef(target.path, target.base);
   addWorktree(target.path, worktree, branch, base);
-  const rec: TaskRecord = { target: targetName, runId, task, state: "intake", branch, worktree, base, runDir, costUsd: 0, history: [] };
+  const baseSha = refSha(target.path, base);
+  const rec: TaskRecord = { target: targetName, runId, task, state: "intake", branch, worktree, base, baseSha, runDir, costUsd: 0, history: [] };
   setState(rec, "intake", { home, target, deps });
   return rec;
 }
