@@ -1215,7 +1215,7 @@ test("watch: a usage-limit stop is retried after 60 minutes and counted", () => 
   expect(loadTaskRecord("t", rec.runId, s.home).state).toBe("stopped");
   const { line } = watchRound("t", s.target, s.home, s.deps, new Date(at + 61 * 60_000));
   expect(line).toContain("retried #82");
-  expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "done", limitRetries: 1 });
+  expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "done", autoRetries: 1 });
 });
 
 test("watch: no usage-limit retry at 5 retries, or for another reason", () => {
@@ -1225,4 +1225,23 @@ test("watch: no usage-limit retry at 5 retries, or for another reason", () => {
   const b = limitStopped("Gate still failing");
   watchRound("t", b.s.target, b.s.home, b.s.deps, new Date(b.at + 3 * 3_600_000));
   expect(loadTaskRecord("t", b.rec.runId, b.s.home).state).toBe("stopped");
+});
+
+test("watch: a network stop is retried after 10 minutes and counted in autoRetries", () => {
+  const { s, rec, at } = limitStopped("delivery failed: fatal: unable to access 'https://github.com/x': Could not resolve host: github.com");
+  expect(watchRound("t", s.target, s.home, s.deps, new Date(at + 5 * 60_000)).line).not.toContain("retried");
+  expect(loadTaskRecord("t", rec.runId, s.home).state).toBe("stopped");
+  expect(watchRound("t", s.target, s.home, s.deps, new Date(at + 15 * 60_000)).line).toContain("retried #82");
+  expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "done", autoRetries: 1 });
+});
+
+test("watch: no network retry at autoRetries 5, an old limitRetries 5, or after the repair rounds", () => {
+  for (const reason of ["agent error: ENOTFOUND", "Gate still failing after the repair rounds: ECONNRESET"]) {
+    const a = limitStopped(reason, 5);
+    watchRound("t", a.s.target, a.s.home, a.s.deps, new Date(a.at + 3 * 3_600_000));
+    expect(loadTaskRecord("t", a.rec.runId, a.s.home).state).toBe("stopped");
+  }
+  const c = limitStopped("Gate still failing after the repair rounds");
+  watchRound("t", c.s.target, c.s.home, c.s.deps, new Date(c.at + 3 * 3_600_000));
+  expect(loadTaskRecord("t", c.rec.runId, c.s.home).state).toBe("stopped");
 });

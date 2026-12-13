@@ -405,13 +405,18 @@ export function watchRound(targetName: string, target: Target, home = join(homed
   }
   const retried: string[] = [];
   for (const rec of listTasks(targetName, home)) {
-    if (rec.state !== "stopped" || !/hit your .*limit/i.test(rec.reason ?? "") || (rec.limitRetries ?? 0) >= 5) continue;
+    const reason = rec.reason ?? "";
+    const count = rec.autoRetries ?? rec.limitRetries ?? 0;
+    if (rec.state !== "stopped" || count >= 5 || /Gate still failing after the repair rounds/i.test(reason)) continue;
+    const waitMinutes = /hit your .*limit/i.test(reason) ? 60 : NETWORK_STOP.test(reason) ? 10 : 0;
+    if (!waitMinutes) continue;
     const since = Date.parse([...rec.history].reverse().find((h) => h.state === "stopped")?.at ?? "");
-    if (!(now.getTime() - since >= 60 * 60_000)) continue;
+    if (!(now.getTime() - since >= waitMinutes * 60_000)) continue;
     try {
-      const n = (rec.limitRetries ?? 0) + 1;
+      const n = count + 1;
       retry(rec, target, home, deps);
-      rec.limitRetries = n;
+      rec.autoRetries = n;
+      rec.limitRetries = n; // kept in step with autoRetries for records read by older code
       saveTask(rec, home);
       const issue = issueOf(rec.task);
       retried.push(issue ? `#${issue}` : rec.runId);
@@ -426,6 +431,9 @@ export function watchRound(targetName: string, target: Target, home = join(homed
   const line = `[${now.toTimeString().slice(0, 8)}] waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
   return { line, idle: !resumed.length && !retried.length && !picked.length && !mayTimeOut };
 }
+
+/** Stop reasons caused by the network, not the Task: `watch` retries them after 10 minutes. */
+const NETWORK_STOP = /ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host|Can't reach the API server|error connecting to|Connection timed out|unable to access 'https:\/\//i;
 
 /** Start and advance the open issues matching `pickup`, oldest first, when no Task of the target is mid-run. Returns the issue numbers started. */
 function pickUp(targetName: string, target: Target, home: string, deps: Deps): number[] {
