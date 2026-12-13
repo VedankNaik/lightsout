@@ -84,7 +84,14 @@ export function cloneAt(repo: string, sha: string, dir: string): void {
   git(dir, ["checkout", "-q", "-b", "bench", "FETCH_HEAD"]);
 }
 
-const labelOf = (e: { task: { id: string; source: string } }) => /^github:(\d+)$/.exec(e.task.source)?.[0].replace("github:", "#") ?? e.task.id;
+/** `#93` for a Task from an issue, found in its source, id or title; else its id. */
+const labelOf = (e: BenchEntry) => {
+  const n = /^github:(\d+)$/.exec(e.task.source)?.[1] ?? /^#?(\d+)$/.exec(e.task.id)?.[1] ?? /(?:issue-?|#)(\d+)/i.exec(`${e.task.id} ${e.task.title}`)?.[1];
+  if (n) return `#${n}`;
+  // Suite entries whose Task carries no number: the Run id of an issue Task ends in the issue number.
+  const tail = /^\d{12,}$/.test(e.runId) ? Number(e.runId.slice(-3)) : 0;
+  return tail ? `#${tail}` : e.task.id || e.runId;
+};
 
 /** `pass`/`fail`/`error` for one replay, `p/n` over several. */
 function summarize(rs: Replay[]): string {
@@ -120,13 +127,11 @@ export type BenchOptions = {
   sleep?: (ms: number) => void;
 };
 
-const defaultSleep = (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
 /** ADR 0017: replay every suite Task through the real pipeline, one at a time, and compare with the newest earlier bench. */
 export function benchRun(o: BenchOptions): { lines: string[]; file: string; results: Results } {
   const home = o.home ?? defaultHome();
   const runs = o.runs ?? 1;
-  const sleep = o.sleep ?? defaultSleep;
+  const sleep = o.sleep ?? ((ms: number) => void ms); // a bench is run by hand: retry at once instead of waiting hours
   const entries: BenchEntry[] = JSON.parse(readFileSync(o.suiteFile, "utf8"));
   const stamp = (o.now ?? new Date()).toISOString().replace(/\D/g, "").slice(0, 17);
   const benchDir = join(home, "bench", o.name);
