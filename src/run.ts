@@ -6,6 +6,7 @@ import { runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
+import { mutationRun, mutationSection } from "./mutate.ts";
 import { freshCheck, freshRepairPrompt, freshStopReason, privateRepairPrompt, privateStopReason } from "./fresh.ts";
 import { fingerprintDiff, git, gitCodeFingerprint, gitOk } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
@@ -633,6 +634,15 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         writeFileSync(join(runDir, "fresh.log"), clean.output);
         if (!clean.ok) { outcome = stop(stopReason(clean)); continue; }
       }
+      // Sealed test strength: informs the PR only, never the outcome.
+      rec.mutation = undefined;
+      if (target.sealed && rec.sealed?.length && (target.sealed.mutants ?? 10) > 0) {
+        try {
+          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
+        } catch (e) {
+          log(rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
+        }
+      }
       setState(rec, "ship", o);
     } else if (rec.state === "ship") {
       const issue = issueOf(rec.task);
@@ -661,7 +671,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
           const retryNote = rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "";
           const stale = rec.resultStale;
-          const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `The Gate and sealed tests also passed in a clean checkout of the committed HEAD (setup run again there)${target.privateCheck ? ", and the private check accepted the change" : ""}.\n\n`) +(issue ? `\nCloses #${issue}\n` : "");
+          const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `The Gate and sealed tests also passed in a clean checkout of the committed HEAD (setup run again there)${target.privateCheck ? ", and the private check accepted the change" : ""}.\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
           rec.head = git(worktree, ["rev-parse", "HEAD"]).trim();
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
         }

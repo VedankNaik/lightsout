@@ -67,6 +67,8 @@ const TaskRecord = z.object({
   retriedAfter: z.string().optional(),
   /** The sealed test files kept in `<run folder>/sealed/`, with their hashes. */
   sealed: z.array(z.object({ path: z.string(), sha256: z.string() })).optional(),
+  /** How many planted bugs the sealed tests caught (verify, after the fresh check). */
+  mutation: z.object({ planted: z.number(), caught: z.number(), survived: z.array(z.object({ file: z.string(), line: z.number(), from: z.string(), to: z.string() })), cutShort: z.boolean() }).optional(),
   assumptions: z.array(Assumption).optional(),
   statusCommentId: z.string().optional(),
   commentError: z.string().optional(),
