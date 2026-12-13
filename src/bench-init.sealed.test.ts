@@ -29,17 +29,32 @@ afterEach(() => {
 
 type Commits = { base: string; sealed: string; head: string };
 
-/** A repo shaped like a delivered PR branch: base, then the sealed-tests commit, then the build. */
+/**
+ * Deliver one Task the way lightsout does: branch from main, build, merge main into the branch (main moved on meanwhile),
+ * commit the sealed tests last, then merge the PR into main with a merge commit. Returns where the branch started.
+ */
+function deliver(repo: string, name: string): Commits {
+  const base = git(repo, ["rev-parse", "main"]);
+  git(repo, ["checkout", "-q", "-b", name]);
+  git(repo, ["commit", "-q", "--allow-empty", "-m", `Implement ${name}`]);
+  git(repo, ["checkout", "-q", "main"]);
+  git(repo, ["commit", "-q", "--allow-empty", "-m", `main moves on during ${name}`]);
+  git(repo, ["checkout", "-q", name]);
+  git(repo, ["merge", "-q", "--no-ff", "-m", "Merge main into the Task branch", "main"]);
+  git(repo, ["commit", "-q", "--allow-empty", "-m", SEALED_MSG]);
+  const sealed = git(repo, ["rev-parse", "HEAD"]);
+  git(repo, ["checkout", "-q", "main"]);
+  git(repo, ["merge", "-q", "--no-ff", "-m", `Merge pull request ${name}`, name]);
+  git(repo, ["update-ref", "refs/remotes/origin/main", "main"]);
+  return { base, sealed, head: sealed };
+}
+
+/** A repo with one delivered PR branch. */
 function prRepo(): { repo: string; c: Commits } {
   const repo = tmp();
   git(repo, ["init", "-q", "-b", "main"]);
   git(repo, ["commit", "-q", "--allow-empty", "-m", "base"]);
-  const base = git(repo, ["rev-parse", "HEAD"]);
-  git(repo, ["commit", "-q", "--allow-empty", "-m", SEALED_MSG]);
-  const sealed = git(repo, ["rev-parse", "HEAD"]);
-  git(repo, ["commit", "-q", "--allow-empty", "-m", "Implement the thing"]);
-  const head = git(repo, ["rev-parse", "HEAD"]);
-  return { repo, c: { base, sealed, head } };
+  return { repo, c: deliver(repo, "task-1") };
 }
 
 type Opts = { runId: string; title?: string; merged?: boolean; head?: string; baseSha?: string; files?: Record<string, string>; skipWrite?: string[]; hashOverride?: Record<string, string> };
@@ -134,25 +149,22 @@ test("a record with baseSha uses it, even when it differs from the sealed commit
   expect(entriesOf(out)[0].baseSha).toBe(pinned);
 });
 
-test("without baseSha: the parent of the OLDEST exact 'Add sealed acceptance tests' commit", () => {
+test("without baseSha: each Task gets where its own branch left main, never a commit holding its build", () => {
   const repo = tmp();
   git(repo, ["init", "-q", "-b", "main"]);
   git(repo, ["commit", "-q", "--allow-empty", "-m", "root"]);
-  git(repo, ["commit", "-q", "--allow-empty", "-m", "Add sealed acceptance tests for later"]); // near miss, must not match
-  const p1 = git(repo, ["rev-parse", "HEAD"]);
-  git(repo, ["commit", "-q", "--allow-empty", "-m", SEALED_MSG]); // oldest match
-  git(repo, ["commit", "-q", "--allow-empty", "-m", "build"]);
-  const p2 = git(repo, ["rev-parse", "HEAD"]);
-  git(repo, ["commit", "-q", "--allow-empty", "-m", SEALED_MSG]); // newer match (e.g. a re-seal)
-  git(repo, ["commit", "-q", "--allow-empty", "-m", "build 2"]);
-  const head = git(repo, ["rev-parse", "HEAD"]);
+  const first = deliver(repo, "task-1");
+  const second = deliver(repo, "task-2"); // starts after task-1 merged, so its history holds task-1's sealed commit too
   const { target, out, home } = setup(repo);
-  record(target, lsHome(home), { runId: "20261201000001", head });
+  record(target, lsHome(home), { runId: "20261201000001", head: first.head });
+  record(target, lsHome(home), { runId: "20261201000002", head: second.head });
   const r = init(target, home);
   expect(r.status).toBe(0);
-  expect(entriesOf(out)[0].baseSha).toBe(p1);
-  expect(entriesOf(out)[0].baseSha).not.toBe(p2);
-  expect(entriesOf(out)[0].baseSha).not.toBe(git(repo, ["rev-parse", `${head}^`]));
+  const [a, b] = entriesOf(out);
+  expect(a.baseSha).toBe(first.base);
+  expect(b.baseSha).toBe(second.base);
+  expect(b.baseSha).not.toBe(git(repo, ["rev-parse", `${second.sealed}^`])); // the sealed commit comes after the build
+  expect(git(repo, ["log", "--format=%s", b.baseSha])).not.toContain("Implement task-2");
 });
 
 test("without baseSha and with an unknown head or no sealed commit: skipped with a reason, others still written", () => {
