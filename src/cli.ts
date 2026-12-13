@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { benchInit } from "./bench.ts";
+import { benchInit, benchRun } from "./bench.ts";
 import { loadTarget } from "./config.ts";
 import { initTarget } from "./init.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
@@ -76,10 +76,33 @@ if (command === "init") {
 }
 if (command === "bench") {
   // `bench --init <target>`: the flag lands in `targetName`, the Target name in `words`.
-  const name = targetName === "--init" ? words[0] : words[0] === "--init" ? words[1] : undefined;
-  if (!name) {
-    console.error("usage: pnpm lightsout bench --init <target>");
+  const isInit = targetName === "--init" || words[0] === "--init";
+  const name = targetName === "--init" ? words[0] : words[0] === "--init" ? words[1] : targetName;
+  if (!name || name.startsWith("--")) {
+    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>]\n       pnpm lightsout bench --init <target>");
     process.exit(2);
+  }
+  if (!isInit) {
+    const flag = (f: string) => {
+      const i = words.indexOf(f);
+      return i >= 0 ? words[i + 1] : undefined;
+    };
+    const runs = flag("--runs") === undefined ? 1 : Number(flag("--runs"));
+    if (!Number.isInteger(runs) || runs < 1 || (words.includes("--model") && !flag("--model"))) {
+      console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>]");
+      process.exit(2);
+    }
+    try {
+      const configFile = join(root, "targets", `${name}.json`);
+      const suiteFile = join(root, "targets", `${name}.bench.json`);
+      if (!existsSync(suiteFile)) throw new Error(`no suite at ${suiteFile}; run: pnpm lightsout bench --init ${name}`);
+      const { lines, file } = benchRun({ name, target: loadTarget(configFile), suiteFile, configFile, root, runs, model: flag("--model") });
+      console.log(`${lines.join("\n")}\nWrote ${file}`);
+    } catch (e) {
+      console.error((e as Error).message);
+      process.exit(1);
+    }
+    process.exit(0);
   }
   // `bench` takes its flag first, so the target is not in targetName.
   try {
@@ -189,6 +212,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       "       pnpm lightsout follow [<target>]",
       "       pnpm lightsout init <target> <path>",
       "       pnpm lightsout bench --init <target>",
+      "       pnpm lightsout bench <target> [--runs <k>] [--model <id>]",
     ].join("\n"),
   );
   process.exit(2);

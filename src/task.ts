@@ -82,6 +82,12 @@ const TaskRecord = z.object({
   /** Why the last ping failed on some channel. */
   pingError: z.string().optional(),
   history: z.array(z.object({ state: z.enum(STATES), at: z.string() })),
+  /** A bench replay (ADR 0017): no plan gate, questions become Assumptions, no base sync, stops after verify, nothing leaves the machine. Its record lives in the run folder, not in `tasks/`. */
+  bench: z.boolean().optional(),
+  /** Agent turns used so far, summed over every call. */
+  turns: z.number().optional(),
+  /** Repair rounds the agent was asked for (Gate, sealed tests, fresh checkout). */
+  repairRounds: z.number().optional(),
 });
 export type TaskRecord = z.infer<typeof TaskRecord>;
 
@@ -92,6 +98,12 @@ export const defaultHome = () => join(homedir(), ".lightsout");
 const dirOf = (home: string, target: string) => join(home, "tasks", target);
 
 export function saveTask(rec: TaskRecord, home = defaultHome()): void {
+  if (rec.bench) {
+    // Bench records stay out of `tasks/`, so watch, status and pickup never see them.
+    mkdirSync(rec.runDir, { recursive: true });
+    writeFileSync(join(rec.runDir, "record.json"), JSON.stringify(rec, null, 2));
+    return;
+  }
   mkdirSync(dirOf(home, rec.target), { recursive: true });
   writeFileSync(join(dirOf(home, rec.target), `${rec.runId}.json`), JSON.stringify(rec, null, 2));
 }

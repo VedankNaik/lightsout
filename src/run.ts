@@ -226,14 +226,14 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
   rec.host = active ? hostname() : undefined;
   rec.history.push({ state, at: new Date().toISOString() });
   log(o.home, rec, `-> ${state}${patch.reason ? `: ${patch.reason}` : ""}`);
-  if (/^(github|azure-boards):/.test(rec.task.source)) {
+  if (!rec.bench && /^(github|azure-boards):/.test(rec.task.source)) {
     try {
       rec.statusCommentId = o.deps.post(o.target.path, rec.task.source, statusComment(state, rec), rec.statusCommentId) ?? rec.statusCommentId;
     } catch (e) {
       rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
     }
   }
-  sendPing(rec, state, o);
+  if (!rec.bench) sendPing(rec, state, o);
   saveTask(rec, o.home);
 }
 
@@ -250,7 +250,7 @@ const SEALED_COMMIT = "Add sealed acceptance tests";
 /** An Activity of a Run: printed, and added to the Target's feed. */
 function log(home: string, rec: TaskRecord, text: string) {
   console.log(`[${new Date().toTimeString().slice(0, 8)}] ${rec.task.source} ${rec.runId} ${text}`);
-  appendActivity(home, rec.target, `${rec.task.source} ${rec.runId} ${text}`);
+  if (!rec.bench) appendActivity(home, rec.target, `${rec.task.source} ${rec.runId} ${text}`);
 }
 
 /** An error outside a Run's states: printed, and added to the Target's feed. On stdout: a scheduled fire sends stderr to the feed too, which would log it twice. */
@@ -447,7 +447,7 @@ export function watchRound(targetName: string, target: Target, home = join(homed
 }
 
 /** Stop reasons caused by the network, not the Task: `watch` retries them after 10 minutes. */
-const NETWORK_STOP = /ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host|Can't reach the API server|error connecting to|Connection timed out|unable to access 'https:\/\//i;
+export const NETWORK_STOP =/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host|Can't reach the API server|error connecting to|Connection timed out|unable to access 'https:\/\//i;
 
 /** Start and advance the open issues matching `pickup`, oldest first, when no Task of the target is mid-run. Returns the issue numbers started. */
 function pickUp(targetName: string, target: Target, home: string, deps: Deps): number[] {
@@ -490,6 +490,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     log(home, rec, total.ok ? `agent: finished, $${run.costUsd.toFixed(2)}` : `agent: ${total.reason}`);
     // Booked here, per call, so a later call in the same Gate repair loop sees what the earlier ones spent.
     rec.costUsd += run.costUsd;
+    rec.turns = (rec.turns ?? 0) + (run.turns ?? 0);
     const session = total.sessionId ?? opts.resume;
     // A run without a total (timeout, spawn error) must not reset the stored one.
     if (session && total.costUsd > 0) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
@@ -511,11 +512,11 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const setup = runCommands(worktree, target.setup);
       writeFileSync(join(runDir, "setup.log"), setup.output);
       if (!setup.ok) outcome = stop("setup failed, see setup.log");
-      else setState(rec, target.sealed && !rec.sealed ? "seal" : (rec.plan ?? target.planGate) ? "plan" : "build", o);
+      else setState(rec, target.sealed && !rec.sealed ? "seal" : !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "seal") {
       const reason = seal(rec, target, home, deps, agentOpts);
       if (reason) outcome = stop(reason, "stopped");
-      else setState(rec, (rec.plan ?? target.planGate) ? "plan" : "build", o);
+      else setState(rec, !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "plan") {
       // Plan mode changes nothing; the agent's last message is the plan (a reply resumes the session for a new one).
       const resume = rec.reply ? rec.sessionId : undefined;
@@ -559,7 +560,15 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         rec.assumptions = parsed.result.assumptions;
       }
       // A question waits for a reply, keeping worktree and session; no valid result stops, nothing is committed for the agent.
-      if (parsed.result?.question) {
+      if (parsed.result?.question && rec.bench) {
+        // Nobody answers a replay: the question becomes an Assumption and the build goes on (channel `none`).
+        const q = parsed.result.question;
+        const asked = (rec.lightsoutAssumptions ?? []).length;
+        if (asked >= 10) { outcome = stop("the agent kept asking questions during a bench replay"); continue; }
+        const assumed = q.default || "use your own judgement";
+        rec.lightsoutAssumptions = [...(rec.lightsoutAssumptions ?? []), { point: q.text, assumed, why: "bench replay: nobody to ask", risk: q.risk }];
+        setState(rec, "build", o, { askedQuestion: q.text, reply: `Nobody can answer your question. Go ahead with: ${assumed}\n` });
+      } else if (parsed.result?.question) {
         const q = parsed.result.question;
         setState(rec, "waiting", o, { waitingFor: { kind: "question", text: q.text, risk: q.risk, default: q.default }, blockedPosted: false });
         try {
@@ -575,6 +584,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       // The Gate decides, not the agent's claim; a Gate that still fails after the repair rounds delivers nothing.
       // A repair round's result describes the code as it now is; one that doesn't parse keeps the previous summary and Assumptions.
       const keepResult = (a: AgentRun) => {
+        rec.repairRounds = (rec.repairRounds ?? 0) + 1;
         const r = a.ok ? parseResult(a.text).result : undefined;
         if (r) { rec.summary = r.summary; rec.assumptions = r.assumptions; rec.repairedResult = true; rec.resultStale = undefined; writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(r.assumptions, null, 2)); }
         return a;
@@ -586,7 +596,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         }
       };
       // ADR 0014: the Gate and sealed tests must run on the code that will land.
-      const synced = syncWithBase(home, rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft);
+      const synced = rec.bench ? { reason: "", rounds: 0 } : syncWithBase(home, rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft);
       if (synced.reason) { outcome = stop(synced.reason); continue; }
       log(home, rec, "verify: running the Gate");
       const gate = deps.gate({
@@ -677,6 +687,12 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       }
       // Sealed test strength: informs the PR only, never the outcome.
       rec.mutation = undefined;
+      if (rec.bench) {
+        // A replay ends here: nothing is pushed, opened, commented or sent.
+        outcome = "committed";
+        setState(rec, "done", o);
+        continue;
+      }
       if (target.sealed && rec.sealed?.length && (target.sealed.mutants ?? 10) > 0) {
         try {
           rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
@@ -774,6 +790,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     }
   }
 
+  if (rec.bench) return Object.assign(rec, { outcome });
   const task = rec.task;
   const line = { at: new Date().toISOString(), target: rec.target, task: task.title, taskId: task.id, branch: rec.branch, outcome, reason: rec.reason ?? "", pr: rec.pr, merged: rec.merged, mergeHeld: rec.mergeHeld, mergeError: rec.mergeError, summary: rec.summary, assumptions: allAssumptions(rec), costUsd: rec.costUsd, run: runDir, worktree: removed ? undefined : worktree, commentError: rec.commentError };
   appendFileSync(join(home, "ledger.jsonl"), `${JSON.stringify(line)}\n`);

@@ -10,6 +10,8 @@ export type AgentRun = {
   reason: string;
   costUsd: number;
   sessionId?: string;
+  /** Turns the call used, when claude reports them. */
+  turns?: number;
   /** The agent's last message. */
   text?: string;
   stdout: string;
@@ -79,14 +81,15 @@ export function runAgent(o: {
 
 /** Read claude's result event (the `--output-format json` object, which the wrapper picks out of `stream-json`). With a schema the validated object is in `structured_output`; its JSON becomes `text`. */
 export function readOutput(stdout: string, status: number | null = 0): Omit<AgentRun, "stdout" | "stderr"> {
-  let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string; structured_output?: unknown };
+  let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string; structured_output?: unknown; num_turns?: number };
   try {
     json = JSON.parse(stdout);
   } catch {
     return { costUsd: 0, ok: false, reason: `exit ${status}, no JSON result` };
   }
   const costUsd = json.total_cost_usd ?? 0;
-  if (json.is_error !== false) return { costUsd, sessionId: json.session_id, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
+  const turns = typeof json.num_turns === "number" ? json.num_turns : undefined;
+  if (json.is_error !== false) return { costUsd, turns, sessionId: json.session_id, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
   const text = json.structured_output === undefined || json.structured_output === null ? json.result : JSON.stringify(json.structured_output);
-  return { costUsd, sessionId: json.session_id, text, ok: true, reason: "" };
+  return { costUsd, turns, sessionId: json.session_id, text, ok: true, reason: "" };
 }
