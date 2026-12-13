@@ -71,3 +71,13 @@ test("an ordinary change is accepted", () => {
   expect(out.status).toBe(0);
   expect(out.stdout).toContain("no weakened tests");
 });
+
+test("skip words and assertions inside strings or comments are not test changes", () => {
+  const r = repo(
+    { "src/a.test.ts": "expect(1);\n// expect(2) was here\nconst s = 'expect(3)';\n" },
+    { "src/a.test.ts": "expect(1);\nconst fixture = `it.skip('x', () => {})`;\n// call describe.only( in a fixture\n" },
+  );
+  const out = check(r);
+  expect(out.stdout).toContain("no weakened tests");
+  expect(out.status).toBe(0);
+});

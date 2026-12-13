@@ -28,7 +28,9 @@ const isTest = (p) => {
 
 const WEAKENING = [/\.skip\(/, /\.only\(/, /\.todo\(/, /\bxit\(/, /\bxdescribe\(/, /\bit\.skip\b/, /@pytest\.mark\.skip/];
 const ASSERTIONS = /\bexpect\(|\bassert/g;
-const count = (text) => (text.match(ASSERTIONS) ?? []).length;
+// Only code counts: a ".skip(" or "expect(" inside a string or a comment (test fixtures, prose) is not a test change.
+const code = (line) => (line.trim().startsWith("#") ? "" : line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*$/, ""));
+const count = (text) => text.split("\n").map(code).join("\n").match(ASSERTIONS)?.length ?? 0;
 
 if (!base) {
   console.log("tests-not-weakened: LIGHTSOUT_BASE is not set");
@@ -88,7 +90,7 @@ for (const f of changed.filter((f) => !f.status.startsWith("D") && isTest(f.path
     if (h) {
       newLine = Number(h[1]);
     } else if (line.startsWith("+") && !line.startsWith("+++")) {
-      if (WEAKENING.some((r) => r.test(line))) problems.push(`${f.path}:${newLine}: added ${line.slice(1).trim()}`);
+      if (WEAKENING.some((r) => r.test(code(line.slice(1))))) problems.push(`${f.path}:${newLine}: added ${line.slice(1).trim()}`);
       newLine++;
     }
   }
