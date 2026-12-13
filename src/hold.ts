@@ -13,6 +13,15 @@ export function parseNameStatus(out: string): ChangedFile[] {
   return files;
 }
 
+/** ADR 0016: a change to CI or agent instructions is never reviewed by an agent; it stays held for a person. Looks at every changed file, not only the first reason. */
+export function humanOnlyFiles(files: ChangedFile[]): string[] {
+  return files.map((f) => f.path.replaceAll("\\", "/")).filter((path) => {
+    const segments = path.split("/");
+    const name = segments.at(-1)!;
+    return segments[0] === ".github" || segments[0] === ".azure-pipelines" || name === "azure-pipelines.yml" || AGENT_FILES.has(name) || segments[0] === ".claude";
+  });
+}
+
 /** Why a change needs a person's look before auto-merge (ADR 0012), or undefined when it can merge. */
 export function mergeHoldReason(files: ChangedFile[], hold: string[] = []): string | undefined {
   const reasons: [string, string[]][] = [

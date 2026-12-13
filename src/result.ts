@@ -20,10 +20,15 @@ export type AgentResult = z.infer<typeof Result>;
 
 export const SealFiles = z.object({ files: z.array(z.string().min(1)).min(1) });
 
+/** The held-PR reviewer's verdict (ADR 0016). */
+export const HeldReview = z.object({ verdict: z.enum(["approve", "concerns"]), notes: z.string() });
+export type HeldReviewResult = z.infer<typeof HeldReview>;
+
 /** JSON Schema for `claude --json-schema`, built from the zod schema so it can't drift from it. */
 const jsonSchema = (s: z.ZodType) => z.toJSONSchema(s, { io: "input", target: "draft-7" }) as Record<string, unknown>;
 export const resultJsonSchema = jsonSchema(Result);
 export const sealFilesJsonSchema = jsonSchema(SealFiles);
+export const heldReviewJsonSchema = jsonSchema(HeldReview);
 
 /** Parse the agent's last message. `reason` is set when the Run must end `stopped`. */
 export function parseResult(text: string | undefined): { result?: AgentResult; reason: string } {
