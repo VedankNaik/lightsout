@@ -620,7 +620,13 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           for (const f of rec.sealed!) {
             const dest = join(worktree, f.path);
             // A builder file at a sealed path is renamed and kept (x.sealed.test.ts -> x.builder.test.ts, then x.builder-2.test.ts).
-            if (existsSync(dest)) {
+            if (existsSync(dest) && createHash("sha256").update(readFileSync(dest)).digest("hex") === f.sha256) {
+              // A leftover copy of the sealed test (a verify that was stopped before its cleanup): drop it, don't keep it as the builder's.
+              if (git(worktree, ["ls-files", "--", f.path]).trim()) {
+                git(worktree, ["rm", "-q", "-f", "--", f.path]);
+                git(worktree, ["commit", "-q", "-m", `chore: remove a leftover copy of a sealed test\n\nlightsout run ${rec.runId}`, "--", f.path]);
+              } else rmSync(dest, { force: true });
+            } else if (existsSync(dest)) {
               const to = builderName(f.path, (p) => existsSync(join(worktree, p)) || rec.sealed!.some((s) => s.path === p));
               renameSync(dest, join(worktree, to));
               git(worktree, ["add", "-A", "--", f.path, to]);
