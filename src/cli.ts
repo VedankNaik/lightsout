@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { benchInit } from "./bench.ts";
 import { loadTarget } from "./config.ts";
 import { initTarget } from "./init.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
@@ -27,6 +28,23 @@ if (command === "init") {
   try {
     const { file, text } = initTarget(targetName, path, join(root, "targets"));
     console.log(`${text}\nWrote ${file}. Fill in "instructions" and, for auto-merge, "sealed".`);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+if (command === "bench") {
+  const name = words[0] === "--init" ? words[1] : undefined;
+  if (!name) {
+    console.error("usage: pnpm lightsout bench --init <target>");
+    process.exit(2);
+  }
+  // `bench` takes its flag first, so the target is not in targetName.
+  try {
+    const target = loadTarget(join(root, "targets", `${name}.json`));
+    const lines = benchInit(name, target.path, join(root, "targets", `${name}.bench.json`));
+    console.log(lines.length ? lines.join("\n") : "no merged Tasks with sealed tests");
   } catch (e) {
     console.error((e as Error).message);
     process.exit(1);
@@ -128,6 +146,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       "       pnpm lightsout unschedule <target>",
       "       pnpm lightsout status [<target>]",
       "       pnpm lightsout init <target> <path>",
+      "       pnpm lightsout bench --init <target>",
     ].join("\n"),
   );
   process.exit(2);
