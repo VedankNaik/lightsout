@@ -65,6 +65,8 @@ const TaskRecord = z.object({
   resultStale: z.boolean().optional(),
   /** Why the attempt before the last retry stopped. */
   retriedAfter: z.string().optional(),
+  /** How often `watch` retried the Task after a Claude usage limit stopped it. */
+  limitRetries: z.number().optional(),
   /** The sealed test files kept in `<run folder>/sealed/`, with their hashes. */
   sealed: z.array(z.object({ path: z.string(), sha256: z.string() })).optional(),
   /** How many planted bugs the sealed tests caught (verify, after the fresh check). */

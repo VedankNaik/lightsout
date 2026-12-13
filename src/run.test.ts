@@ -1196,3 +1196,33 @@ test("private check: a missing program stops the Task without a PR", () => {
   expect(out.reason).toContain("private check refused");
   expect(s.bodies).toHaveLength(0);
 });
+
+function limitStopped(reason: string, limitRetries?: number) {
+  const s = setup({ agentText: result(), gateOk: false });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  rec.task.source = "github:82";
+  advance(rec, s.target, s.home, s.deps);
+  const stopped = loadTaskRecord("t", rec.runId, s.home);
+  saveTask({ ...stopped, reason, limitRetries }, s.home);
+  s.deps.gate = () => ({ ok: true, output: "gate output", costUsd: 0, reason: "" });
+  const at = Date.parse(stopped.history.at(-1)!.at);
+  return { s, rec, at };
+}
+
+test("watch: a usage-limit stop is retried after 60 minutes and counted", () => {
+  const { s, rec, at } = limitStopped("agent error: You've hit your 5-hour limit · resets 3am");
+  expect(watchRound("t", s.target, s.home, s.deps, new Date(at + 10 * 60_000)).line).not.toContain("retried");
+  expect(loadTaskRecord("t", rec.runId, s.home).state).toBe("stopped");
+  const { line } = watchRound("t", s.target, s.home, s.deps, new Date(at + 61 * 60_000));
+  expect(line).toContain("retried #82");
+  expect(loadTaskRecord("t", rec.runId, s.home)).toMatchObject({ state: "done", limitRetries: 1 });
+});
+
+test("watch: no usage-limit retry at 5 retries, or for another reason", () => {
+  const a = limitStopped("agent error: You've hit your 5-hour limit", 5);
+  watchRound("t", a.s.target, a.s.home, a.s.deps, new Date(a.at + 3 * 3_600_000));
+  expect(loadTaskRecord("t", a.rec.runId, a.s.home).state).toBe("stopped");
+  const b = limitStopped("Gate still failing");
+  watchRound("t", b.s.target, b.s.home, b.s.deps, new Date(b.at + 3 * 3_600_000));
+  expect(loadTaskRecord("t", b.rec.runId, b.s.home).state).toBe("stopped");
+});
