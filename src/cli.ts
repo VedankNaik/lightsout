@@ -35,7 +35,8 @@ if (command === "init") {
   process.exit(0);
 }
 if (command === "bench") {
-  const name = words[0] === "--init" ? words[1] : undefined;
+  // `bench --init <target>`: the flag lands in `targetName`, the Target name in `words`.
+  const name = targetName === "--init" ? words[0] : words[0] === "--init" ? words[1] : undefined;
   if (!name) {
     console.error("usage: pnpm lightsout bench --init <target>");
     process.exit(2);
