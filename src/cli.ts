@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,8 @@ import { loadTarget } from "./config.ts";
 import { initTarget } from "./init.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound } from "./run.ts";
-import { loadTaskRecord, statusLines } from "./task.ts";
+import { defaultHome, loadTaskRecord, statusLines } from "./task.ts";
+import { activityFile } from "./activity.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 if (existsSync(join(root, ".env"))) process.loadEnvFile(join(root, ".env"));
@@ -17,6 +18,39 @@ if (command === "status") {
   const lines = statusLines(targetName);
   console.log(lines.length ? lines.join("\n") : "no open Tasks");
   process.exit(0);
+}
+if (command === "follow") {
+  // The status, the feed's last lines, then every new Activity as it is written, until Ctrl+C. Polls the files: fs.watch misses appends on some drives.
+  const home = defaultHome();
+  const lines = statusLines(targetName);
+  console.log(`${lines.length ? lines.join("\n") : "no open Tasks"}\n---`);
+  const feeds = () => (existsSync(home) ? readdirSync(home) : []).map((f) => f.match(/^activity-(.+)\.log$/)?.[1]).filter((t): t is string => !!t && !t.endsWith(".1") && (!targetName || t === targetName));
+  const offsets = new Map<string, number>();
+  const show = (t: string, text: string) => text.split("\n").filter(Boolean).forEach((l) => console.log(targetName ? l : `${t} | ${l}`));
+  for (const t of feeds()) {
+    const text = readFileSync(activityFile(home, t), "utf8");
+    show(t, text.split("\n").slice(-21).join("\n"));
+    offsets.set(t, Buffer.byteLength(text));
+  }
+  setInterval(() => {
+    for (const t of feeds()) {
+      const file = activityFile(home, t);
+      const size = statSync(file).size;
+      let from = offsets.get(t) ?? 0;
+      if (size < from) from = 0; // rolled over to .1.log
+      if (size === from) continue;
+      const buf = Buffer.alloc(size - from);
+      const fd = openSync(file, "r");
+      readSync(fd, buf, 0, buf.length, from);
+      closeSync(fd);
+      // Only whole lines; a line still being written is read next time.
+      const text = buf.toString("utf8");
+      const end = text.lastIndexOf("\n") + 1;
+      show(t, text.slice(0, end));
+      offsets.set(t, from + Buffer.byteLength(text.slice(0, end)));
+    }
+  }, 1000);
+  await new Promise(() => {}); // runs until Ctrl+C
 }
 if (command === "init") {
   const [path] = words;
@@ -127,6 +161,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       "       pnpm lightsout schedule <target> [--every <minutes>]",
       "       pnpm lightsout unschedule <target>",
       "       pnpm lightsout status [<target>]",
+      "       pnpm lightsout follow [<target>]",
       "       pnpm lightsout init <target> <path>",
     ].join("\n"),
   );

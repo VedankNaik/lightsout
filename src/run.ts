@@ -11,6 +11,7 @@ import { freshCheck, freshRepairPrompt, freshStopReason, privateRepairPrompt, pr
 import { fingerprintDiff, git, gitCodeFingerprint, gitOk } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { humanOnlyFiles, mergeHoldReason, parseNameStatus } from "./hold.ts";
+import { appendActivity } from "./activity.ts";
 import { ping, pingText } from "./notify.ts";
 import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
 import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
@@ -198,11 +199,13 @@ export const flushPings = () => Promise.race([Promise.allSettled([...inFlight]),
 
 /** Ping in the background; a failure is recorded on the record, like a failed comment, and never stops the Task. */
 function sendPing(rec: TaskRecord, state: State, o: { home: string; target: Target; deps: Deps }) {
-  if (state !== "waiting" && state !== "done" && state !== "stopped") return;
+  if (!o.target.notify.some((c) => (c.on as string[]).includes(state))) return;
   const fail = (e: unknown) => {
     rec.pingError = (e as Error).message ?? String(e);
     saveTask(rec, o.home);
+    appendActivity(o.home, rec.target, `${rec.task.source} ${rec.runId} ping failed: ${rec.pingError}`);
   };
+  log(o.home, rec, `ping: ${state}`);
   try {
     const link = rec.pr ?? rec.task.url;
     const p: Promise<void> = Promise.resolve(o.deps.ping(o.target.notify, state, pingText(rec, state, link), link)).then((errs) => {
@@ -222,7 +225,7 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
   rec.pid = active ? process.pid : undefined;
   rec.host = active ? hostname() : undefined;
   rec.history.push({ state, at: new Date().toISOString() });
-  console.log(`[${new Date().toTimeString().slice(0, 8)}] ${rec.task.source} ${rec.runId} -> ${state}${patch.reason ? `: ${patch.reason}` : ""}`);
+  log(o.home, rec, `-> ${state}${patch.reason ? `: ${patch.reason}` : ""}`);
   if (/^(github|azure-boards):/.test(rec.task.source)) {
     try {
       rec.statusCommentId = o.deps.post(o.target.path, rec.task.source, statusComment(state, rec), rec.statusCommentId) ?? rec.statusCommentId;
@@ -244,8 +247,17 @@ export function builderName(path: string, taken: (p: string) => boolean): string
 
 const SEALED_COMMIT = "Add sealed acceptance tests";
 
-/** A progress line for a step that is not a state change. */
-const log = (rec: TaskRecord, text: string) => console.log(`[${new Date().toTimeString().slice(0, 8)}] ${rec.task.source} ${rec.runId} ${text}`);
+/** An Activity of a Run: printed, and added to the Target's feed. */
+function log(home: string, rec: TaskRecord, text: string) {
+  console.log(`[${new Date().toTimeString().slice(0, 8)}] ${rec.task.source} ${rec.runId} ${text}`);
+  appendActivity(home, rec.target, `${rec.task.source} ${rec.runId} ${text}`);
+}
+
+/** An error outside a Run's states: printed, and added to the Target's feed. On stdout: a scheduled fire sends stderr to the feed too, which would log it twice. */
+function warn(home: string, target: string, text: string) {
+  console.log(text);
+  appendActivity(home, target, text);
+}
 
 /** What the PR body says about the sync with the base. */
 function syncNotes(rec: TaskRecord): string {
@@ -266,10 +278,10 @@ ${files.map((f) => `- ${f}`).join("\n")}
  * (counted against caps.repairRounds); conflicts left unresolved stop the Task. A failed fetch is recorded, never fatal.
  * Records the base commit merged in `rec.syncedBase`. Returns the reason to stop, or "" and the repair rounds used.
  */
-function syncWithBase(rec: TaskRecord, target: Target, worktree: string, deps: Deps, repair: (prompt: string) => AgentRun, commitLeft: () => void): { reason: string; rounds: number } {
+function syncWithBase(home: string, rec: TaskRecord, target: Target, worktree: string, deps: Deps, repair: (prompt: string) => AgentRun, commitLeft: () => void): { reason: string; rounds: number } {
   const fail = (reason: string) => ({ reason, rounds: 0 });
   rec.syncError = fetchBase(worktree) || undefined;
-  if (rec.syncError) log(rec, `verify: not synced with ${target.base}: ${rec.syncError}`);
+  if (rec.syncError) log(home, rec, `verify: not synced with ${target.base}: ${rec.syncError}`);
   let sha: string;
   try {
     sha = refSha(worktree, rec.base);
@@ -282,7 +294,7 @@ function syncWithBase(rec: TaskRecord, target: Target, worktree: string, deps: D
   const m = mergeBase(worktree, sha, target.base);
   if (m.kind === "error") {
     rec.syncError = m.error;
-    log(rec, `verify: not synced with ${target.base}: ${m.error}`);
+    log(home, rec, `verify: not synced with ${target.base}: ${m.error}`);
     return { reason: "", rounds: 0 };
   }
   let rounds = 0;
@@ -301,9 +313,9 @@ function syncWithBase(rec: TaskRecord, target: Target, worktree: string, deps: D
       return fail(`merging ${target.base} into the Task conflicts and ${why}: ${left.join(", ")}`);
     }
     rec.resolvedFiles = [...new Set([...(rec.resolvedFiles ?? []), ...m.files])];
-    log(rec, `verify: resolved conflicts in ${m.files.join(", ")}`);
+    log(home, rec, `verify: resolved conflicts in ${m.files.join(", ")}`);
   } else if (m.kind === "merged") {
-    log(rec, `verify: synced with ${target.base} (${m.commits} commit${m.commits === 1 ? "" : "s"})`);
+    log(home, rec, `verify: synced with ${target.base} (${m.commits} commit${m.commits === 1 ? "" : "s"})`);
   }
   rec.syncedBase = sha;
   return { reason: "", rounds };
@@ -400,7 +412,7 @@ export function watchRound(targetName: string, target: Target, home = join(homed
       advance(resume(rec, target, text, home, deps), target, home, deps);
       resumed.push(rec.runId);
     } catch (e) {
-      console.error(`${rec.runId}: ${(e as Error).message}`);
+      warn(home, targetName, `${rec.task.source} ${rec.runId} ${(e as Error).message}`);
     }
   }
   const retried: string[] = [];
@@ -422,14 +434,15 @@ export function watchRound(targetName: string, target: Target, home = join(homed
       retried.push(issue ? `#${issue}` : rec.runId);
       advance(rec, target, home, deps);
     } catch (e) {
-      console.error(`${rec.runId}: ${(e as Error).message}`);
+      warn(home, targetName, `${rec.task.source} ${rec.runId} ${(e as Error).message}`);
     }
   }
   const picked = target.pickup ? pickUp(targetName, target, home, deps) : [];
   // Idle: nothing happened, and no waiting question could still time out (a high-risk one is final once its note is posted).
   const mayTimeOut = waiting.some((r) => r.state === "waiting" && r.waitingFor?.kind === "question" && ((r.waitingFor.risk === "low" && r.waitingFor.default) || !r.blockedPosted));
-  const line = `[${now.toTimeString().slice(0, 8)}] waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
-  return { line, idle: !resumed.length && !retried.length && !picked.length && !mayTimeOut };
+  const summary = `waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
+  appendActivity(home, targetName, `watch: ${summary}`, now);
+  return { line: `[${now.toTimeString().slice(0, 8)}] ${summary}`, idle: !resumed.length && !retried.length && !picked.length && !mayTimeOut };
 }
 
 /** Stop reasons caused by the network, not the Task: `watch` retries them after 10 minutes. */
@@ -448,11 +461,11 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps): n
         picked.push(issue.number);
         advance(start(targetName, target, String(issue.number), home, deps), target, home, deps);
       } catch (e) {
-        console.error(`#${issue.number}: ${(e as Error).message}`);
+        warn(home, targetName, `pickup: #${issue.number}: ${(e as Error).message}`);
       }
     }
   } catch (e) {
-    console.error(`pickup: ${(e as Error).message}`);
+    warn(home, targetName, `pickup: ${(e as Error).message}`);
   }
   return picked;
 }
@@ -470,9 +483,10 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       return { stdout: "", stderr: "", costUsd: 0, ok: false, reason: `Task budget of $${target.caps.maxBudgetUsd} used up ($${rec.costUsd} spent)${retried}` };
     }
     const before = gitCodeFingerprint(opts.cwd);
-    const total = inner({ ...opts, maxBudgetUsd: left + prev });
+    const total = inner({ ...opts, maxBudgetUsd: left + prev, feed: { home, target: rec.target, prefix: `${rec.task.source} ${rec.runId}` } });
     // `total_cost_usd` of a resumed session is its running total: keep it per session and charge only the difference.
     const run = { ...total, costUsd: Math.max(0, total.costUsd - prev) };
+    log(home, rec, total.ok ? `agent: finished, $${run.costUsd.toFixed(2)}` : `agent: ${total.reason}`);
     // Booked here, per call, so a later call in the same Gate repair loop sees what the earlier ones spent.
     rec.costUsd += run.costUsd;
     const session = total.sessionId ?? opts.resume;
@@ -571,8 +585,9 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         }
       };
       // ADR 0014: the Gate and sealed tests must run on the code that will land.
-      const synced = syncWithBase(rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft);
+      const synced = syncWithBase(home, rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft);
       if (synced.reason) { outcome = stop(synced.reason); continue; }
+      log(home, rec, "verify: running the Gate");
       const gate = deps.gate({
         cwd: worktree,
         base,
@@ -645,7 +660,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       let clean = fresh();
       writeFileSync(join(runDir, "fresh.log"), clean.output);
       if (!clean.ok) {
-        log(rec, "verify: failed in a fresh checkout");
+        log(home, rec, "verify: failed in a fresh checkout");
         const stopReason = (c: typeof clean) => c.verdict && c.verdict.kind !== "accepted" ? privateStopReason(c.verdict) : freshStopReason(c.missing);
         if (clean.verdict?.kind === "refused") { outcome = stop(privateStopReason(clean.verdict)); continue; }
         if (!rec.sessionId) { outcome = stop(`${stopReason(clean)} (the agent has no session to resume)`); continue; }
@@ -665,7 +680,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         try {
           rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
         } catch (e) {
-          log(rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
+          log(home, rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
         }
       }
       setState(rec, "ship", o);
@@ -682,7 +697,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
             rec.resyncs = (rec.resyncs ?? 0) + 1;
             // The sealed tests are copied in again by verify.
             if (rec.sealed?.length && git(worktree, ["log", "-1", "--format=%s"]) === SEALED_COMMIT) git(worktree, ["reset", "-q", "--hard", "HEAD~1"]);
-            log(rec, `ship: ${target.base} moved, back to verify`);
+            log(home, rec, `ship: ${target.base} moved, back to verify`);
             setState(rec, "verify", o);
             continue;
           }
@@ -699,6 +714,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `The Gate and sealed tests also passed in a clean checkout of the committed HEAD (setup run again there)${target.privateCheck ? ", and the private check accepted the change" : ""}.\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
           rec.head = git(worktree, ["rev-parse", "HEAD"]).trim();
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
+          log(home, rec, `ship: delivered ${rec.pr ?? rec.branch}`);
         }
       } catch (e) {
         const err = e as { stderr?: string; message: string };
@@ -746,6 +762,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         try {
           deps.merge(target.path, rec.pr!, rec.head!);
           rec.merged = true;
+          log(home, rec, "ship: merged");
         } catch (e) {
           rec.mergeError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
         }

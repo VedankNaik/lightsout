@@ -46,9 +46,9 @@ With sealed tests, lightsout also scores how strong they are after the fresh che
 
 ## Pings
 
-When a Task moves to `waiting`, `done` or `stopped`, lightsout sends "`<target>: <task title> is <state>`" plus the PR or ticket link (no question text, no code) to every channel in the Target's `notify` list. Pings go out in the background; a failed one is recorded as `pingError` on the Task record and never stops it.
+When a Task moves to a state a channel listens for (by default `waiting`, `done` or `stopped`), lightsout sends "`<target>: <task title> is <state>`" plus the PR or ticket link (no question text, no code) to every channel in the Target's `notify` list. Pings go out in the background; a failed one is recorded as `pingError` on the Task record and never stops it.
 
-`notify` defaults to `[{ "kind": "toast" }]` on Windows and `[]` elsewhere. Each channel takes an optional `on`, the states it fires on (default `["waiting", "done", "stopped"]`). Secrets come only from environment variables (put them in `.env`), never from the Target config; the config names the variable.
+`notify` defaults to `[{ "kind": "toast" }]` on Windows and `[]` elsewhere. Each channel takes an optional `on`, the Task states it fires on (any of them; default `["waiting", "done", "stopped"]`). Secrets come only from environment variables (put them in `.env`), never from the Target config; the config names the variable.
 
 ```jsonc
 "notify": [
@@ -81,7 +81,18 @@ pnpm lightsout schedule <name> [--every <minutes>]   # default 5; task "lightsou
 pnpm lightsout unschedule <name>
 ```
 
-Each round's output is appended to `~/.lightsout/watch-<name>.log`. Calling `schedule` again replaces the task (use it to change `--every`).
+The task runs without a window. Calling `schedule` again replaces the task (use it to change `--every`, or to move a task registered before the Activity feed off the old `watch-<name>.log`).
+
+## Follow what it is doing
+
+Every command (`run`, `resume`, `retry`, `watch`, and the scheduled rounds) writes each Activity, one timestamped line, to `~/.lightsout/activity-<name>.log`: Task state changes, the Gate, delivery, merges, pings, every tool call the agent makes (`Edit src/foo.ts`, `Bash pnpm test`), and one line per watch round. At 5 MB the feed moves to `activity-<name>.1.log`.
+
+```
+pnpm lightsout follow [<name>]   # the status, the last 20 Activities, then each new one as it happens; Ctrl+C to stop
+pnpm lightsout status [<name>]   # one line per open Task: state, time in it, age, last Activity
+```
+
+Without a name, `follow` shows every Target's feed, each line prefixed with the Target.
 
 ## Design
 

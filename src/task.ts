@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { lastActivity } from "./activity.ts";
 import { Assumption } from "./result.ts";
 
 export const STATES = ["intake", "seal", "plan", "build", "verify", "ship", "waiting", "done", "stopped"] as const;
@@ -128,9 +129,9 @@ export function stopInterrupted(target?: string, home = defaultHome()): void {
   }
 }
 
-const ago = (ms: number) => (ms < 3_600_000 ? `${Math.max(0, Math.floor(ms / 60_000))}m` : ms < 86_400_000 ? `${Math.floor(ms / 3_600_000)}h` : `${Math.floor(ms / 86_400_000)}d`);
+const ago = (ms: number) => (ms < 60_000 ? `${Math.max(0, Math.floor(ms / 1000))}s` : ms < 3_600_000 ? `${Math.floor(ms / 60_000)}m` : ms < 86_400_000 ? `${Math.floor(ms / 3_600_000)}h` : `${Math.floor(ms / 86_400_000)}d`);
 
-/** One line per Task that isn't done: target, run id, state, age, title, what it waits for. */
+/** One line per Task that isn't done: target, run id, state, time in it, title, age, last Activity, what it waits for. */
 export function statusLines(target?: string, home = defaultHome(), now = Date.now()): string[] {
   stopInterrupted(target, home);
   return listTasks(target, home)
@@ -138,6 +139,8 @@ export function statusLines(target?: string, home = defaultHome(), now = Date.no
     .map((r) => {
       const first = r.waitingFor?.text.split("\n").map((l) => l.replace(/[*#]/g, "").trim()).find((l) => l && l !== "Plan") ?? "";
       const w = r.waitingFor ? ` | waiting for ${r.waitingFor.kind}: ${first.slice(0, 80)}` : "";
-      return `${r.target} ${r.runId} ${r.state} ${ago(now - Date.parse(r.history[0].at))} ${r.task.title}${w}`;
+      const last = lastActivity(home, r.target, r.runId);
+      const a = last ? ` | last activity ${ago(now - last.at.getTime())} ago: ${last.text}` : "";
+      return `${r.target} ${r.runId} ${r.state} ${ago(now - Date.parse(r.history.at(-1)!.at))} ${r.task.title} (${ago(now - Date.parse(r.history[0].at))} old)${a}${w}`;
     });
 }

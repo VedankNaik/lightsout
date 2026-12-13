@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { killCommand, TIMEOUT_EXIT } from "./agent-runner.ts";
+import { killCommand, readEvent, TIMEOUT_EXIT } from "./agent-runner.ts";
 
 const runner = fileURLToPath(new URL("./agent-runner.ts", import.meta.url));
 
@@ -40,8 +40,28 @@ setTimeout(() => {}, 60000);`,
   expect(alive(Number(readFileSync(pidFile, "utf8")))).toBe(false);
 });
 
-test("the wrapper passes stdin and stdout through and exits with the agent's code", () => {
-  const r = spawnSync(process.execPath, [runner, "20000", process.execPath, "-e", "process.stdin.pipe(process.stdout); process.stdin.on('end', () => process.exit(3))"], { input: "hi", encoding: "utf8" });
-  expect(r.stdout).toBe("hi");
+const assistant = (...content: object[]) => JSON.stringify({ type: "assistant", message: { content } });
+const use = (name: string, input: object) => ({ type: "tool_use", name, input });
+
+test("readEvent turns each tool call into a short Activity and keeps the result event", () => {
+  const cwd = join("D:", "w", "t");
+  const read = assistant(use("Read", { file_path: join(cwd, "src", "a.ts") }), { type: "text", text: "prose" }, use("Bash", { command: "pnpm test\necho done" }));
+  expect(readEvent(read, cwd)).toEqual({ tools: ["Read src/a.ts", "Bash pnpm test"] });
+  expect(readEvent(assistant(use("Grep", { pattern: "foo" }), use("TodoWrite", { todos: [] }), use("StructuredOutput", { c: 1 })), cwd)).toEqual({ tools: ["Grep foo", "TodoWrite"] });
+  expect(readEvent(assistant(use("Bash", { command: "x".repeat(200) })), cwd).tools[0]).toHaveLength("Bash ".length + 100);
+  const result = JSON.stringify({ type: "result", is_error: false, result: "ok" });
+  expect(readEvent(result, cwd)).toEqual({ tools: [], result });
+  expect(readEvent('{"type":"system"}', cwd)).toEqual({ tools: [] });
+  expect(readEvent("not json", cwd)).toEqual({ tools: [] });
+});
+
+test("the wrapper feeds tool calls to the Activity feed, prints only the result event and exits with the agent's code", () => {
+  const home = mkdtempSync(join(tmpdir(), "runner-"));
+  const result = JSON.stringify({ type: "result", is_error: false, result: "done" });
+  const out = [assistant(use("Edit", { file_path: "src/b.ts" })), '{"type":"user"}', result, ""].join("\n");
+  const fake = `process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(${JSON.stringify(out)}); process.exitCode = 3; })`;
+  const r = spawnSync(process.execPath, [runner, "20000", "--feed", home, "t", "file:a.md 1-x", process.execPath, "-e", fake], { input: "prompt", encoding: "utf8" });
+  expect(r.stdout).toBe(result);
   expect(r.status).toBe(3);
+  expect(readFileSync(join(home, "activity-t.log"), "utf8")).toMatch(/^\S+ \S+ file:a\.md 1-x Edit src\/b\.ts\n$/);
 });

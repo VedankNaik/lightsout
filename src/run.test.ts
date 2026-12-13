@@ -12,6 +12,7 @@ import { resultJsonSchema } from "./result.ts";
 import { isApproval, loadTask, questionComment, repliesAfterQuestion } from "./intake.ts";
 import { advance, builderName, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound, type Deps } from "./run.ts";
 import { listTasks, loadTaskRecord, saveTask, statusLines } from "./task.ts";
+import { appendActivity } from "./activity.ts";
 
 beforeAll(() => {
   Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" });
@@ -68,6 +69,20 @@ test("advance: intake to done, saving every state and keeping one status comment
   expect(saved.history.map((h) => h.state)).toEqual(["intake", "build", "verify", "ship", "done"]);
   expect(s.posts.map((p) => p.id)).toEqual([undefined, "99", "99", "99"]); // created once, then edited
   expect(s.posts.at(-1)!.text).toBe("lightsout: **done**\n\nhttps://x/pr/1\n\n<!-- lightsout -->");
+});
+
+test("activity: every state change and step of a Run goes to the Target's feed, and the agent is told where its tool calls go", () => {
+  const s = setup({ agentText: result() });
+  const feeds: unknown[] = [];
+  const agent = s.deps.agent;
+  s.deps.agent = (opts) => (feeds.push(opts.feed), agent(opts));
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  watchRound("t", s.target, s.home, s.deps);
+  const p = `text ${rec.runId}`;
+  expect(feeds).toEqual([{ home: s.home, target: "t", prefix: p }]);
+  const lines = readFileSync(join(s.home, "activity-t.log"), "utf8").trimEnd().split("\n").map((l) => l.replace(/^\S+ \S+ /, ""));
+  expect(lines).toEqual([`${p} -> intake`, `${p} -> build`, `${p} agent: finished, $0.50`, `${p} -> verify`, `${p} verify: running the Gate`, `${p} -> ship`, `${p} ship: delivered https://x/pr/1`, `${p} -> done`, "watch: waiting 0, resumed none"]);
 });
 
 test("advance: a question waits, posts its own marked comment, and a failing comment does not stop it", () => {
@@ -367,6 +382,7 @@ test("ping: waiting, done and stopped ping with target, title, state and the lin
   const w = setup({ agentText: result({ question: "which db?" }) });
   const sent2: unknown[][] = [];
   w.deps.ping = async (...a) => (sent2.push(a), []);
+  w.target.notify = s.target.notify;
   const rec2 = start("t", w.target, "Add a thing", w.home, w.deps);
   rec2.task.url = "https://gh/issues/5";
   advance(rec2, w.target, w.home, w.deps);
@@ -376,6 +392,7 @@ test("ping: waiting, done and stopped ping with target, title, state and the lin
   const g = setup({ agentText: result(), gateOk: false });
   const sent3: unknown[][] = [];
   g.deps.ping = async (...a) => (sent3.push(a), []);
+  g.target.notify = s.target.notify;
   advance(start("t", g.target, "Add a thing", g.home, g.deps), g.target, g.home, g.deps);
   expect(sent3.map((a) => a[1])).toEqual(["stopped"]);
 });
@@ -384,6 +401,7 @@ test("ping: a throwing, rejecting or partly failing ping is recorded and never s
   for (const ping of [(() => { throw new Error("boom"); }) as Deps["ping"], (async () => { throw new Error("boom"); }) as Deps["ping"], (async () => ["ntfy: HTTP 500"]) as Deps["ping"]]) {
     const s = setup({ agentText: result() });
     s.deps.ping = ping;
+    s.target.notify = [{ kind: "toast", on: ["done"] }];
     const rec = start("t", s.target, "Add a thing", s.home, s.deps);
     expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
     await flushPings();
@@ -396,7 +414,11 @@ test("ping: a throwing, rejecting or partly failing ping is recorded and never s
 test("status: lists Tasks that aren't done with state, age, title and what they wait for", () => {
   const s = setup({ agentText: result() });
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
-  expect(statusLines(undefined, s.home, Date.parse(rec.history[0].at) + 2 * 3_600_000)).toEqual([`t ${rec.runId} intake 2h Add a thing`]);
+  const t0 = Date.parse(rec.history[0].at);
+  expect(statusLines(undefined, s.home, t0 + 2 * 3_600_000)).toEqual([`t ${rec.runId} intake 2h Add a thing (2h old) | last activity 2h ago: -> intake`]);
+  saveTask({ ...rec, state: "build", history: [...rec.history, { state: "build", at: new Date(t0 + 3_600_000).toISOString() }] }, s.home);
+  appendActivity(s.home, "t", `text ${rec.runId} Bash pnpm test`, new Date(t0 + 2 * 3_600_000 - 30_000));
+  expect(statusLines("t", s.home, t0 + 2 * 3_600_000)).toEqual([`t ${rec.runId} build 1h Add a thing (2h old) | last activity 30s ago: Bash pnpm test`]);
   advance(rec, s.target, s.home, s.deps);
   expect(statusLines("t", s.home)).toEqual([]);
   expect(listTasks("t", s.home)).toHaveLength(1);
