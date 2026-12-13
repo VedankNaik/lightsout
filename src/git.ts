@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 // One folder per process, so a test that plants a hook there cannot trip a Run in another test worker.
 const noHooks = join(tmpdir(), `lightsout-no-hooks-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
 mkdirSync(noHooks, { recursive: true });
+process.on("exit", () => rmSync(noHooks, { recursive: true, force: true }));
 
 // Git for Windows defaults to core.autocrlf=true, and CRLF worktrees fail LF linters.
 // core.hooksPath points at an empty folder so no hook an agent planted in the shared .git/hooks runs as the user.
