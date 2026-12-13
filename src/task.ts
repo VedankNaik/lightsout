@@ -50,6 +50,8 @@ const TaskRecord = z.object({
   syncError: z.string().optional(),
   /** Why auto-merge was held for a person's look; the PR stays a draft. */
   mergeHeld: z.string().optional(),
+  /** The agent review of a held PR (ADR 0016). */
+  heldReview: z.object({ verdict: z.enum(["approve", "concerns"]), notes: z.string() }).optional(),
   /** Why the merge failed; the PR stays open. */
   mergeError: z.string().optional(),
   reason: z.string().optional(),

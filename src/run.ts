@@ -10,9 +10,9 @@ import { mutationRun, mutationSection } from "./mutate.ts";
 import { freshCheck, freshRepairPrompt, freshStopReason, privateRepairPrompt, privateStopReason } from "./fresh.ts";
 import { fingerprintDiff, git, gitCodeFingerprint, gitOk } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
-import { mergeHoldReason, parseNameStatus } from "./hold.ts";
+import { humanOnlyFiles, mergeHoldReason, parseNameStatus } from "./hold.ts";
 import { ping, pingText } from "./notify.ts";
-import { parseResult, resultJsonSchema, SealFiles, sealFilesJsonSchema } from "./result.ts";
+import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
 import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
@@ -125,6 +125,64 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
     if (run.ok) return "sealed tests pass before any change, so they test nothing";
     rec.sealed = out;
     return "";
+  } finally {
+    removeWorktree(target.path, scratch);
+  }
+}
+
+const tailOf = (file: string, n = 4000) => {
+  try { return readFileSync(file, "utf8").trim().slice(-n); } catch { return ""; }
+};
+
+/** ADR 0016: the reviewer sees the Task, the hold reason, the diff and the check output, never the builder's summary, assumptions or session. */
+export const reviewPrompt = (task: string, reason: string, diff: string, checks: { gate: string; sealed: string; fresh: string }) => `You are reviewing a pull request that a software factory built unattended. Auto-merge was held for a second look: ${reason}. Nobody will answer questions.
+
+## Task the change was meant to do
+
+${task}
+
+## Why the merge was held
+
+${reason}
+
+## Diff (base..head)
+
+${diff.length > 150_000 ? `${diff.slice(0, 150_000)}\n[diff cut here; the full change is checked out in the current directory]` : diff}
+
+## Check output (tail)
+
+Gate:
+${checks.gate || "(none)"}
+
+Sealed tests:
+${checks.sealed || "(none)"}
+
+Private check and final fresh-checkout run:
+${checks.fresh || "(none)"}
+
+## Now
+
+The PR head is checked out in the current directory (detached, read only: change nothing). Decide whether this change does what the Task asks, and whether the risky part named in the hold reason is safe: no broken or unneeded dependency, no weakened or removed test without cause, no change to safety-critical files beyond what the Task needs, no unrelated edits.
+
+Your last message must be only this JSON object, nothing else:
+  { "verdict": "approve" | "concerns", "notes": "short reasons, and each concern if any" }
+Use "approve" only when you would merge it yourself.
+`;
+
+/** The reviewer for a held PR in a scratch detached checkout of its head. Returns the verdict, or undefined when the call failed or its result was invalid. */
+function reviewHeld(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOpts: Parameters<Deps["agent"]>[0], reason: string, diff: string): HeldReviewResult | undefined {
+  const scratch = join(home, "worktrees", rec.target, `${rec.runId}-review`);
+  try {
+    git(target.path, ["worktree", "add", "-q", "--detach", scratch, rec.head!]);
+    const prompt = reviewPrompt(rec.task.body, reason, diff, { gate: tailOf(join(rec.runDir, "gate.log")), sealed: tailOf(join(rec.runDir, "sealed.log")), fresh: tailOf(join(rec.runDir, "fresh.log")) });
+    writeFileSync(join(rec.runDir, "review-prompt.md"), prompt);
+    const a = deps.agent({ ...agentOpts, cwd: scratch, prompt, resume: undefined, plan: undefined, jsonSchema: heldReviewJsonSchema });
+    writeFileSync(join(rec.runDir, "review-agent.json"), a.stdout);
+    if (!a.ok) return undefined;
+    const text = a.text ?? "";
+    return HeldReview.parse(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)));
+  } catch {
+    return undefined;
   } finally {
     removeWorktree(target.path, scratch);
   }
@@ -624,11 +682,36 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       }
       const canMerge = target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);
       // Risky changes (dependencies, CI, agent instructions, removed tests) get a person's look first; list them before the worktree goes.
+      let reviewable: { reason: string; diff: string } | undefined;
       if (canMerge) {
         try {
-          rec.mergeHeld = syncHold ?? mergeHoldReason(parseNameStatus(git(worktree, ["diff", "--name-status", "-z", "--no-renames", rec.syncedBase ?? base, rec.head!])), target.hold);
+          const files = parseNameStatus(git(worktree, ["diff", "--name-status", "-z", "--no-renames", rec.syncedBase ?? base, rec.head!]));
+          const reason = mergeHoldReason(files, target.hold);
+          rec.mergeHeld = syncHold ?? reason;
+          // ADR 0016: an agent reviews a hold from the files only, never one from the sync, and never a change to CI or agent instructions.
+          if (!syncHold && reason && !humanOnlyFiles(files).length) reviewable = { reason, diff: git(worktree, ["diff", `${rec.syncedBase ?? base}..${rec.head!}`]) };
         } catch (e) {
           rec.mergeHeld = `could not list the changed files: ${((e as { stderr?: string }).stderr || (e as Error).message).trim()}`;
+        }
+      }
+      if (canMerge && reviewable && rec.mergeHeld) {
+        const review = reviewHeld(rec, target, home, deps, agentOpts, reviewable.reason, reviewable.diff);
+        const num = /(\d+)\/?$/.exec(rec.pr!)?.[1];
+        const postOnPr = (text: string) => {
+          try {
+            if (!num) throw new Error(`no PR number in ${rec.pr}`);
+            deps.post(target.path, `github:${num}`, text);
+            return true;
+          } catch (e) {
+            rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+            return false;
+          }
+        };
+        if (review) {
+          rec.heldReview = review;
+          const body = `lightsout: agent review of a held PR (${review.verdict}).\n\nHeld because: ${reviewable.reason}\n\n${review.notes}`;
+          // Approved and recorded on the PR: merge as for an unheld PR. If the record can't be posted, the PR stays held.
+          if (postOnPr(body) && review.verdict === "approve") rec.mergeHeld = undefined;
         }
       }
       // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.

@@ -919,7 +919,12 @@ function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; o
   }
   const agent = s.deps.agent;
   const repairs: string[] = [];
+  const reviews: string[] = [];
   s.deps.agent = (opts) => {
+    if (opts.prompt.includes("reviewing a pull request")) {
+      reviews.push(opts.prompt);
+      return agentRun(JSON.stringify({ verdict: "approve", notes: "" }));
+    }
     if (!opts.prompt.includes("merge conflicts")) return agent(opts);
     repairs.push(opts.prompt);
     o.repair?.(opts.cwd);
@@ -943,7 +948,7 @@ function syncSetup(o: { sealBody?: string; afterPush?: (repo: string) => void; o
   o.afterPush?.(s.repo);
   const out = advance(rec, s.target, s.home, s.deps);
   const configAfter = readFileSync(join(s.repo, ".git", "config"), "utf8");
-  return { ...s, bodies, origin, out, merges, repairs, gateSaw, gateRounds, configSame: configBefore === configAfter };
+  return { ...s, bodies, origin, out, merges, reviews, repairs, gateSaw, gateRounds, configSame: configBefore === configAfter };
 }
 const baseAdds = (name: string, text = "x") => (repo: string) => {
   writeFileSync(join(repo, name), text);
@@ -1018,6 +1023,7 @@ test("sync: a base that keeps moving goes back to verify twice, then ships with 
   expect(s.gateSaw).toHaveLength(3);
   expect(s.out).toMatchObject({ state: "done", mergeHeld: "base kept moving during verify", resyncs: 2 });
   expect(s.merges).toEqual([]);
+  expect(s.reviews).toEqual([]); // ADR 0016: a sync hold gets no reviewer
   expect(s.out.history.map((h) => h.state)).toEqual(["intake", "seal", "build", "verify", "ship", "verify", "ship", "verify", "ship", "done"]);
 });
 
@@ -1031,6 +1037,7 @@ test("sync: a failed fetch verifies on the base it has, says so in the PR, and h
   expect(f.out.mergeHeld).toMatch(/^not synced with the base: /);
   expect(f.bodies[0]).toMatch(/not synced with the base: /);
   expect(f.merges).toEqual([]);
+  expect(f.reviews).toEqual([]);
 });
 
 test("sync: a commit-delivery Target with no origin syncs with its local base", () => {
