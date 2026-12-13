@@ -37,3 +37,37 @@ test("isAzureRemote picks the host from the remote URL", () => {
 test("azurePrUrl builds the web URL from az output", () => {
   expect(azurePrUrl(JSON.stringify({ pullRequestId: 12, repository: { webUrl: "https://dev.azure.com/o/p/_git/r" } }))).toBe("https://dev.azure.com/o/p/_git/r/pullrequest/12");
 });
+
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { git } from "./git.ts";
+import { deliver } from "./delivery.ts";
+
+test("deliver pushes again after a retry rewrote the branch, but not over someone else's push", () => {
+  const ids = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  Object.assign(process.env, ids);
+  const remote = mkdtempSync(join(tmpdir(), "lightsout-remote-"));
+  git(remote, ["init", "-q", "--bare", "-b", "main"]);
+  const wt = mkdtempSync(join(tmpdir(), "lightsout-wt-"));
+  git(wt, ["init", "-q", "-b", "b"]);
+  git(wt, ["remote", "add", "origin", remote]);
+  const commit = (msg: string) => { writeFileSync(join(wt, "f.txt"), msg); git(wt, ["add", "-A"]); git(wt, ["commit", "-q", "-m", msg]); };
+  const push = () => deliver({ delivery: "branch", repo: wt, worktree: wt, branch: "b", base: "main", task: "t", body: "" });
+  commit("one");
+  push();
+  git(wt, ["reset", "-q", "--hard", "HEAD"]);
+  git(wt, ["commit", "-q", "--amend", "-m", "one, re-made"]);
+  push();
+  expect(git(remote, ["log", "-1", "--format=%s", "b"]).trim()).toBe("one, re-made");
+  // Someone else pushes to the branch; the next delivery must not overwrite it.
+  const other = mkdtempSync(join(tmpdir(), "lightsout-other-"));
+  git(other, ["clone", "-q", "-b", "b", remote, "."]);
+  writeFileSync(join(other, "g.txt"), "theirs");
+  git(other, ["add", "-A"]);
+  git(other, ["commit", "-q", "-m", "theirs"]);
+  git(other, ["push", "-q", "origin", "b"]);
+  git(wt, ["commit", "-q", "--amend", "-m", "one, again"]);
+  expect(push).toThrow();
+  expect(git(remote, ["log", "-1", "--format=%s", "b"]).trim()).toBe("theirs");
+});
