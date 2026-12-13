@@ -45,7 +45,7 @@ describe("mutationSection", () => {
     expect(s).toContain("cut short");
   });
   it("says so when nothing was found", () => {
-    expect(mutationSection({ planted: 0, caught: 0, survived: [], cutShort: false })).toContain("No changed line");
+    expect(mutationSection({ planted: 0, caught: 0, survived: [], cutShort: false })).toContain("No candidate line");
   });
 });
 

@@ -115,7 +115,7 @@ export function mutationRun(o: {
 export function mutationSection(m: Mutation): string {
   const head = "## Sealed test strength\n\n";
   const cut = m.cutShort ? "\n\nThe run was cut short (time limit or a timed-out run); only the bugs that ran are counted." : "";
-  if (!m.planted && !m.cutShort) return `${head}No changed line had an edit to plant, so the strength of the sealed tests was not measured.\n\n`;
+  if (!m.planted && !m.cutShort) return `${head}No candidate line was found among the changed lines, so the strength of the sealed tests was not measured.\n\n`;
   const survivors = m.survived.length ? `\n\nSurvived:\n\n${m.survived.map((s) => `- \`${s.file}:${s.line}\`, \`${s.from}\` → \`${s.to}\``).join("\n")}\n\nA survivor can be an edit that changes nothing, so judge each one.` : "";
   return `${head}The sealed tests caught ${m.caught} of ${m.planted} planted bugs.${survivors}${cut}\n\n`;
 }
