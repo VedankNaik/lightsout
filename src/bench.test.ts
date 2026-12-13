@@ -19,9 +19,13 @@ function setup() {
   git(repo, ["init", "-q", "-b", "main"]);
   git(repo, ["commit", "-q", "--allow-empty", "-m", "one"]);
   const parent = git(repo, ["rev-parse", "HEAD"]);
-  git(repo, ["commit", "-q", "--allow-empty", "-m", "Add sealed acceptance tests"]);
+  // A delivered branch: build first, sealed tests last, merged into main with a merge commit.
+  git(repo, ["checkout", "-q", "-b", "task"]);
+  git(repo, ["commit", "-q", "--allow-empty", "-m", "build"]);
   git(repo, ["commit", "-q", "--allow-empty", "-m", "Add sealed acceptance tests"]);
   const head = git(repo, ["rev-parse", "HEAD"]);
+  git(repo, ["checkout", "-q", "main"]);
+  git(repo, ["merge", "-q", "--no-ff", "-m", "Merge pull request", "task"]);
   const home = tmp();
   const add = (runId: string, over: Partial<TaskRecord> = {}, content: string | null = "test body") => {
     const runDir = join(tmp(), runId);
@@ -38,7 +42,7 @@ function setup() {
   return { repo, parent, head, home, add, file: join(tmp(), "t.bench.json") };
 }
 
-test("writes merged Tasks with sealed tests, using baseSha or the sealed commit's parent", () => {
+test("writes merged Tasks with sealed tests, using baseSha or where the branch left main", () => {
   const s = setup();
   s.add("1", { baseSha: "f".repeat(40) });
   s.add("2");

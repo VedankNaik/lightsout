@@ -15,22 +15,31 @@ export type BenchEntry = {
 
 const SEALED_COMMIT_MESSAGE = "Add sealed acceptance tests";
 
-/** The commit a Task started from: `baseSha` when saved, else the parent of the oldest sealed-tests commit on the PR branch. */
+/**
+ * The commit a Task started from: `baseSha` when saved, else where the PR branch left the base. The sealed tests are
+ * committed after the build, so the sealed commit's parent already holds the fix. Instead walk the head's first-parent
+ * line (builds, "Merge main into the Task branch" merges, the sealed commit) back to the first commit on the base's
+ * first-parent line. Holds because lightsout merges PRs with `--merge` (delivery.ts); a squash merge would break it.
+ */
 function baseOf(rec: TaskRecord, repo: string): string {
   if (rec.baseSha) return rec.baseSha;
-  if (!rec.head) throw new Error("no baseSha and no head to search for the sealed commit");
-  let sealedCommit: string | undefined;
-  try {
-    sealedCommit = git(repo, ["log", "--reverse", "--format=%H", "--grep", `^${SEALED_COMMIT_MESSAGE}$`, rec.head]).split(/\r?\n/).find(Boolean);
-  } catch (e) {
-    throw new Error(`cannot read head ${rec.head} in ${repo}: ${(e as Error).message.split("\n")[0]}`);
+  if (!rec.head) throw new Error("no baseSha and no head to find where the branch started");
+  const firstParents = (ref: string) => {
+    try {
+      return git(repo, ["rev-list", "--first-parent", ref]).split(/\r?\n/).filter(Boolean);
+    } catch (e) {
+      throw new Error(`cannot read ${ref} in ${repo}: ${(e as Error).message.split("\n")[0]}`);
+    }
+  };
+  const onBase = new Set(firstParents(rec.base));
+  const branch = firstParents(rec.head);
+  if (onBase.has(rec.head)) throw new Error(`head ${rec.head} is on ${rec.base} itself, so where the branch started is unknown`);
+  const fork = branch.find((c) => onBase.has(c));
+  if (!fork) throw new Error(`head ${rec.head} never meets ${rec.base}'s first-parent line`);
+  if (!branch.slice(0, branch.indexOf(fork)).some((c) => git(repo, ["log", "-1", "--format=%s", c]) === SEALED_COMMIT_MESSAGE)) {
+    throw new Error(`no "${SEALED_COMMIT_MESSAGE}" commit on the branch of ${rec.head}`);
   }
-  if (!sealedCommit) throw new Error(`no "${SEALED_COMMIT_MESSAGE}" commit found on ${rec.head}`);
-  try {
-    return git(repo, ["rev-parse", `${sealedCommit}^`]);
-  } catch {
-    throw new Error(`sealed commit ${sealedCommit} has no parent`);
-  }
+  return fork;
 }
 
 function entryOf(rec: TaskRecord, repo: string): BenchEntry {
