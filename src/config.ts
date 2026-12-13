@@ -19,7 +19,7 @@ export const Target = z.object({
   // Off by default: a Task waits only for a question (ADR 0011).
   planGate: z.boolean().default(false),
   // Sealed acceptance tests, written before the build by a separate agent; `run` has a {files} placeholder.
-  sealed: z.object({ run: z.string(), instructions: z.string().optional() }).optional(),
+  sealed: z.object({ run: z.string(), instructions: z.string().optional(), mutants: z.number().int().min(0).default(10) }).optional(),
   // Merge the PR itself when sealed tests passed (ADR 0012). GitHub only; Azure PRs stay drafts.
   merge: z.boolean().default(false),
   // Repo-relative paths whose change holds the merge (ADR 0012); a trailing "/" means everything under that folder. Read from this Target file, never from the worktree.

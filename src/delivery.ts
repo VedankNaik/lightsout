@@ -3,11 +3,15 @@ import { git } from "./git.ts";
 import { az, withTempFile } from "./intake.ts";
 import type { AgentResult } from "./result.ts";
 
-const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+const GATE_TAIL = 30_000;
+const cell =(s: string) => s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 
 export function prBody(summary: string, assumptions: AgentResult["assumptions"], gateOutput: string, sealed?: { files: string[]; result: string }, notes = ""): string {
   const rows = assumptions.map((a) => `| ${cell(a.point)} | ${cell(a.assumed)} | ${cell(a.why)} | ${a.risk} |`);
   const table = rows.length ? ["| Point | Assumed | Why | Risk |", "| --- | --- | --- | --- |", ...rows].join("\n") : "None.";
+  // GitHub refuses a PR body over 65,536 characters; keep the tail, where failures and the summary line are.
+  const out = gateOutput.trim();
+  gateOutput = out.length > GATE_TAIL ? `[first ${out.length - GATE_TAIL} characters cut; the full log is gate.log in the Run folder]\n…${out.slice(-GATE_TAIL)}` : out;
   // A longer fence than any in the output keeps the block closed.
   const fence = "`".repeat(Math.max(3, ...(gateOutput.match(/`+/g) ?? []).map((m) => m.length + 1)));
   const sealedSection = sealed ? `## Sealed tests\n\n${sealed.files.map((f) => `- \`${f}\``).join("\n")}\n\nResult: ${sealed.result}\n\n` : "";

@@ -480,7 +480,7 @@ function sealSetup(sealerText: (files: string[]) => string, testBody: string) {
     writeFileSync(join(opts.cwd, "x.test.js"), testBody);
     return { ...agentRun(sealerText(["x.test.js"])), sessionId: "sealer" };
   };
-  s.target = { ...s.target, sealed: { run: "node {files}", instructions: "put tests in the root" } };
+  s.target = { ...s.target, sealed: { run: "node {files}", instructions: "put tests in the root", mutants: 10 } };
   return { ...s, seen };
 }
 const filesOf = (files: string[]) => JSON.stringify({ files });
@@ -500,6 +500,21 @@ test("seal: failing sealed tests are kept with hashes, then build runs; the scra
   expect(s.seen[0].prompt).toContain("Add a thing");
   expect(existsSync(s.seen[0].cwd)).toBe(false);
   expect(git(s.repo, ["worktree", "list"])).not.toContain("-seal");
+});
+
+test("mutation: scored after verify without changing the outcome; mutants 0 skips it", () => {
+  const s = sealSetup(filesOf, built);
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  expect(advance(rec, s.target, s.home, s.deps).outcome).toBe("committed");
+  const m = loadTaskRecord("t", rec.runId, s.home).mutation;
+  expect(m).toBeDefined();
+  expect(m!.planted).toBe(m!.caught + m!.survived.length);
+  expect(git(s.repo, ["worktree", "list"]).trim().split("\n").filter((l) => /mutate|fresh/.test(l))).toEqual([]);
+  const off = sealSetup(filesOf, built);
+  off.target = { ...off.target, sealed: { ...off.target.sealed!, mutants: 0 } };
+  const r2 = start("t", off.target, "Add a thing", off.home, off.deps);
+  expect(advance(r2, off.target, off.home, off.deps).outcome).toBe("committed");
+  expect(loadTaskRecord("t", r2.runId, off.home).mutation).toBeUndefined();
 });
 
 test("seal: sealed tests that pass on the base stop the Task", () => {
