@@ -402,11 +402,28 @@ export function watchRound(targetName: string, target: Target, home = join(homed
       console.error(`${rec.runId}: ${(e as Error).message}`);
     }
   }
+  const retried: string[] = [];
+  for (const rec of listTasks(targetName, home)) {
+    if (rec.state !== "stopped" || !/hit your .*limit/i.test(rec.reason ?? "") || (rec.limitRetries ?? 0) >= 5) continue;
+    const since = Date.parse([...rec.history].reverse().find((h) => h.state === "stopped")?.at ?? "");
+    if (!(now.getTime() - since >= 60 * 60_000)) continue;
+    try {
+      const n = (rec.limitRetries ?? 0) + 1;
+      retry(rec, target, home, deps);
+      rec.limitRetries = n;
+      saveTask(rec, home);
+      const issue = issueOf(rec.task);
+      retried.push(issue ? `#${issue}` : rec.runId);
+      advance(rec, target, home, deps);
+    } catch (e) {
+      console.error(`${rec.runId}: ${(e as Error).message}`);
+    }
+  }
   const picked = target.pickup ? pickUp(targetName, target, home, deps) : [];
   // Idle: nothing happened, and no waiting question could still time out (a high-risk one is final once its note is posted).
   const mayTimeOut = waiting.some((r) => r.state === "waiting" && r.waitingFor?.kind === "question" && ((r.waitingFor.risk === "low" && r.waitingFor.default) || !r.blockedPosted));
-  const line = `[${now.toTimeString().slice(0, 8)}] waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
-  return { line, idle: !resumed.length && !picked.length && !mayTimeOut };
+  const line = `[${now.toTimeString().slice(0, 8)}] waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
+  return { line, idle: !resumed.length && !retried.length && !picked.length && !mayTimeOut };
 }
 
 /** Start and advance the open issues matching `pickup`, oldest first, when no Task of the target is mid-run. Returns the issue numbers started. */
