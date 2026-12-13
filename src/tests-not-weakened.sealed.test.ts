@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, expect, test } from "vitest";
-import { git } from "./git.ts";
+import { git, gitEnv } from "./git.ts";
 
 beforeAll(() => {
   Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" });
@@ -39,7 +39,8 @@ function repoWith(base: Files, change: Files) {
 }
 
 function check(repo: string, sha: string, sealedRun?: string) {
-  const env: NodeJS.ProcessEnv = { ...process.env, LIGHTSOUT_BASE: sha };
+  // lightsout runs the check with gitEnv (core.autocrlf=false); a plain env on Git for Windows would turn LF into CRLF on restore.
+  const env: NodeJS.ProcessEnv = { ...process.env, ...gitEnv, LIGHTSOUT_BASE: sha };
   delete env.LIGHTSOUT_SEALED_RUN;
   if (sealedRun) env.LIGHTSOUT_SEALED_RUN = sealedRun;
   const r = spawnSync("node", [SCRIPT], { cwd: repo, env, encoding: "utf8" });
