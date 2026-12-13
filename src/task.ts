@@ -16,6 +16,8 @@ const TaskRecord = z.object({
   worktree: z.string(),
   /** The ref the Run started from. */
   base: z.string(),
+  /** The full commit id `base` pointed at when the Task started. Absent on older records. */
+  baseSha: z.string().optional(),
   runDir: z.string(),
   sessionId: z.string().optional(),
   waitingFor: z.object({ kind: z.enum(["question", "plan"]), text: z.string(), risk: z.enum(["low", "high"]).optional(), default: z.string().optional() }).optional(),
