@@ -33,6 +33,12 @@ test("on: only channels listening for the state are pinged; the default is waiti
   expect(f.runs).toHaveLength(1);
 });
 
+test("on: a channel may listen for any Task state", async () => {
+  const f = fakeIo();
+  await ping([ch({ kind: "webhook", on: ["build", "verify"] })], "build", "m", undefined, f.io, { LIGHTSOUT_WEBHOOK_URL: "https://hook/x" });
+  expect(f.calls).toHaveLength(1);
+});
+
 test("message: target, title, state and the link, nothing else", () => {
   const rec = { target: "t", task: { title: "Add a thing", body: "SECRET body" }, waitingFor: { text: "which db?" } } as TaskRecord;
   expect(pingText(rec, "waiting")).toBe("t: Add a thing is waiting");

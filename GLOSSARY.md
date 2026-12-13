@@ -16,6 +16,14 @@ _Avoid_: session, attempt, execution
 Where a Task stands: intake, plan, build, verify, ship, waiting, done or stopped. Each has exactly one meaning, and the current one is visible on the ticket.
 _Avoid_: status, phase, "in progress"
 
+**Activity**:
+One thing lightsout or its agent did while working a Task, such as a Task state change, a tool call, a push or a ping, recorded the moment it happens so a person can follow along.
+_Avoid_: progress, status, log line
+
+**Activity feed**:
+The running stream of Activities for a Target, kept so a person can watch it live or scroll back.
+_Avoid_: log, output, console
+
 **Assumption**:
 A decision lightsout made without asking a human, always recorded so a reviewer can check it.
 _Avoid_: guess, default
