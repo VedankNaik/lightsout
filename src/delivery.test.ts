@@ -9,6 +9,14 @@ test("prBody has summary, assumptions table and collapsed gate output", () => {
   expect(body).toMatch(/<details>\n<summary>Gate output<\/summary>\n\n````\nok\n```\n````\n\n<\/details>/);
 });
 
+test("prBody keeps only the tail of a long gate output, under GitHub's 65,536 limit", () => {
+  const body = prBody("s", [], `HEAD-MARKER\n${"x".repeat(100_000)}\nTests 234 passed`);
+  expect(body.length).toBeLessThan(65_536);
+  expect(body).not.toContain("HEAD-MARKER");
+  expect(body).toContain("Tests 234 passed");
+  expect(body).toContain("characters cut");
+});
+
 test("prBody with no assumptions says so", () => {
   expect(prBody("s", [], "out")).toContain("None.");
 });
