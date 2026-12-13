@@ -3,9 +3,13 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import { Channel } from "./notify.ts";
 
-function firstWord(command: string): string {
-  const m = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command);
-  return m ? (m[1] ?? m[2] ?? m[3] ?? "") : "";
+// Words of a command line; a quoted word is taken whole.
+function words(command: string): string[] {
+  return [...command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? "");
+}
+
+function held(rel: string, hold: string[]): boolean {
+  return hold.map((h) => h.replaceAll("\\", "/").replace(/^\.\//, "")).some((h) => (h.endsWith("/") ? rel.startsWith(h) : rel === h));
 }
 
 export const Target = z.object({
@@ -44,12 +48,19 @@ export const Target = z.object({
     .prefault({}),
 }).superRefine((t, ctx) => {
   if (t.privateCheck === undefined) return;
-  const first = firstWord(t.privateCheck);
-  if (!first) { ctx.addIssue({ code: "custom", path: ["privateCheck"], message: "privateCheck is empty" }); return; }
-  // A relative path with a separator is resolved in the checkout, which is the Target's own code.
-  const rel = relative(resolve(t.path), resolve(first));
-  const inside = isAbsolute(first) ? !rel.startsWith("..") && !isAbsolute(rel) : /[\\/]/.test(first);
-  if (inside) ctx.addIssue({ code: "custom", path: ["privateCheck"], message: `privateCheck must live outside the Target's path, which the agent controls: ${first}` });
+  const all = words(t.privateCheck);
+  if (!all.some((w) => w)) { ctx.addIssue({ code: "custom", path: ["privateCheck"], message: "privateCheck is empty" }); return; }
+  const fail = (word: string, why: string) => ctx.addIssue({ code: "custom", path: ["privateCheck"], message: `privateCheck ${why}: ${word}` });
+  all.forEach((word, i) => {
+    if (word.startsWith("-") || word === "") return;
+    // A bare first word is a program name.
+    if (i === 0 && !/[\\/]/.test(word)) return;
+    // Any other relative path resolves in the checkout, which is the Target's own code.
+    if (!isAbsolute(word)) return fail(word, "may only use absolute paths (a relative path runs code from the checkout, which the agent controls)");
+    const rel = relative(resolve(t.path), resolve(word));
+    if (rel.startsWith("..") || isAbsolute(rel)) return;
+    if (!held(rel.replaceAll("\\", "/"), t.hold)) fail(word, "must live outside the Target's path, which the agent controls, or under a hold entry");
+  });
 });
 export type Target = z.infer<typeof Target>;
 
