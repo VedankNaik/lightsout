@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { benchInit, benchRun } from "./bench.ts";
 import { loadTarget } from "./config.ts";
 import { initTarget } from "./init.ts";
+import { outcomeLines } from "./report.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound } from "./run.ts";
 import { defaultHome, loadTaskRecord, statusLines } from "./task.ts";
@@ -24,6 +25,16 @@ process.on("uncaughtException", (e) => {
 if (command === "status") {
   const lines = statusLines(targetName);
   console.log(lines.length ? lines.join("\n") : "no open Tasks");
+  process.exit(0);
+}
+if (command === "report") {
+  const i = words.indexOf("--days");
+  const days = i >= 0 ? Number(words[i + 1]) : 30;
+  if (!targetName || !(days > 0)) {
+    console.error("usage: pnpm lightsout report <target> [--days <n>]  (a revert is a `git revert` commit on the base; a hand-written fix PR doesn't count)");
+    process.exit(2);
+  }
+  console.log(outcomeLines(targetName, loadTarget(join(root, "targets", `${targetName}.json`)), defaultHome(), Date.now(), days).join("\n"));
   process.exit(0);
 }
 if (command === "follow") {
@@ -210,6 +221,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       "       pnpm lightsout unschedule <target>",
       "       pnpm lightsout status [<target>]",
       "       pnpm lightsout follow [<target>]",
+      "       pnpm lightsout report <target> [--days <n>]  (reverts = `git revert` commits only; a hand-written fix PR doesn't count)",
       "       pnpm lightsout init <target> <path>",
       "       pnpm lightsout bench --init <target>",
       "       pnpm lightsout bench <target> [--runs <k>] [--model <id>]",
