@@ -79,7 +79,7 @@ if (command === "bench") {
   const isInit = targetName === "--init" || words[0] === "--init";
   const name = targetName === "--init" ? words[0] : words[0] === "--init" ? words[1] : targetName;
   if (!name || name.startsWith("--")) {
-    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>]\n       pnpm lightsout bench --init <target>");
+    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--resume]\n       pnpm lightsout bench --init <target>");
     process.exit(2);
   }
   if (!isInit) {
@@ -96,7 +96,7 @@ if (command === "bench") {
       const configFile = join(root, "targets", `${name}.json`);
       const suiteFile = join(root, "targets", `${name}.bench.json`);
       if (!existsSync(suiteFile)) throw new Error(`no suite at ${suiteFile}; run: pnpm lightsout bench --init ${name}`);
-      const { lines, file } = benchRun({ name, target: loadTarget(configFile), suiteFile, configFile, root, runs, model: flag("--model") });
+      const { lines, file } = benchRun({ name, target: loadTarget(configFile), suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume") });
       console.log(`${lines.join("\n")}\nWrote ${file}`);
     } catch (e) {
       console.error((e as Error).message);
