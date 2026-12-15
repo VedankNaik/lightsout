@@ -48,7 +48,7 @@ function setup(agentFor: (prompt: string, cwd: string) => AgentRun) {
   const configFile = join(tmp(), "t.json");
   writeFileSync(configFile, '{"x":1}');
   const writeSuite = (ns: number[]) => writeFileSync(suiteFile, JSON.stringify(ns.map((n) => ({ ...entry(n), baseSha: sha }))));
-  const run = (o: { runs?: number; model?: string; now?: Date; sleep?: (ms: number) => void } = {}) => benchRun({ name: "t", target, suiteFile, configFile, root: process.cwd(), home, deps, ...o });
+  const run = (o: { runs?: number; model?: string; resume?: boolean; now?: Date; sleep?: (ms: number) => void } = {}) => benchRun({ name: "t", target, suiteFile, configFile, root: process.cwd(), home, deps, ...o });
   return { repo, sha, home, calls, writeSuite, run, configFile };
 }
 

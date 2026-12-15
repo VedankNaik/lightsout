@@ -81,7 +81,7 @@ export function benchInit(target: string, repo: string, suiteFile: string, home 
 
 export type Outcome = "pass" | "fail" | "error";
 export type Replay = { runId: string; run: number; outcome: Outcome; repairRounds: number; turns: number; costUsd: number; minutes: number; reason?: string };
-export type Results = { lightsout: string; model: string; config: string; runs: number; replays: Replay[] };
+export type Results = { lightsout: string; model: string; config: string; runs: number; finished?: boolean; replays: Replay[] };
 
 const isInfra = (reason: string) => /hit your .*limit/i.test(reason) || NETWORK_STOP.test(reason);
 
@@ -110,12 +110,26 @@ function summarize(rs: Replay[]): string {
   return `${real.filter((r) => r.outcome === "pass").length}/${rs.length} passed${errors ? `, ${errors} error` : ""}`;
 }
 
-/** The newest results file of the target that is older than `stamp`. */
+/** Results files of the target, oldest first; a file that cannot be read is skipped. */
+function resultFiles(dir: string): { stamp: string; results: Results }[] {
+  if (!existsSync(dir)) return [];
+  const out: { stamp: string; results: Results }[] = [];
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".json")).sort()) {
+    try {
+      out.push({ stamp: f.slice(0, -5), results: JSON.parse(readFileSync(join(dir, f), "utf8")) as Results });
+    } catch { /* not a results file */ }
+  }
+  return out;
+}
+
+/** The newest finished results file of the target that is older than `stamp`. Files from before `finished` existed count as finished. */
 function previousResults(dir: string, stamp: string): Results | undefined {
-  if (!existsSync(dir)) return undefined;
-  const files = readdirSync(dir).filter((f) => f.endsWith(".json") && f.slice(0, -5) < stamp).sort();
-  const last = files.at(-1);
-  return last ? (JSON.parse(readFileSync(join(dir, last), "utf8")) as Results) : undefined;
+  return resultFiles(dir).filter((f) => f.stamp < stamp && f.results.finished !== false).at(-1)?.results;
+}
+
+/** The newest results file with `finished: false`. */
+function unfinishedResults(dir: string): { stamp: string; results: Results } | undefined {
+  return resultFiles(dir).filter((f) => f.results.finished === false).at(-1);
 }
 
 export type BenchOptions = {
@@ -129,6 +143,8 @@ export type BenchOptions = {
   root: string;
   runs?: number;
   model?: string;
+  /** Continue the newest unfinished results file instead of starting a new one. */
+  resume?: boolean;
   home?: string;
   deps?: Deps;
   now?: Date;
@@ -142,16 +158,43 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
   const runs = o.runs ?? 1;
   const sleep = o.sleep ?? ((ms: number) => void ms); // a bench is run by hand: retry at once instead of waiting hours
   const entries: BenchEntry[] = JSON.parse(readFileSync(o.suiteFile, "utf8"));
-  const stamp = (o.now ?? new Date()).toISOString().replace(/\D/g, "").slice(0, 17);
   const benchDir = join(home, "bench", o.name);
-  const runRoot = join(benchDir, stamp);
   const model = o.model ?? o.target.model;
   const target: Target = { ...o.target, model };
-  const replays: Replay[] = [];
   const outcomeLines: string[] = [];
+  const results: Results = {
+    lightsout: git(o.root, ["rev-parse", "HEAD"]),
+    model,
+    config: createHash("sha256").update(readFileSync(o.configFile)).digest("hex"),
+    runs,
+    finished: false,
+    replays: [],
+  };
+  let stamp = (o.now ?? new Date()).toISOString().replace(/\D/g, "").slice(0, 17);
+  if (o.resume) {
+    const found = unfinishedResults(benchDir);
+    if (!found) throw new Error(`no unfinished bench to resume for ${o.name}`);
+    const differs = (["lightsout", "model", "config"] as const).filter((k) => found.results[k] !== results[k]);
+    if (found.results.runs !== runs) differs.push("runs" as never);
+    if (differs.length) {
+      throw new Error(`cannot resume ${found.stamp}.json: ${differs.join(", ")} differ from the stamps in the file, so the results would mix two configurations`);
+    }
+    stamp = found.stamp;
+    // Keep finished replays; errors are rerun.
+    results.replays = found.results.replays.filter((r) => r.outcome !== "error");
+  }
+  const runRoot = join(benchDir, stamp);
+  const file = join(benchDir, `${stamp}.json`);
+  const replays = results.replays;
+  const save = () => {
+    mkdirSync(benchDir, { recursive: true });
+    writeFileSync(file, JSON.stringify(results, null, 2));
+  };
+  save();
 
   for (const entry of entries) {
     for (let n = 1; n <= runs; n++) {
+      if (replays.some((r) => r.runId === entry.runId && r.run === n)) continue;
       const id = runs > 1 ? `${entry.runId}-r${n}` : entry.runId;
       const runDir = join(runRoot, id);
       const clone = join(runRoot, `${id}-clone`);
@@ -160,6 +203,7 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
       const base: Replay = { runId: entry.runId, run: n, outcome: "error", repairRounds: 0, turns: 0, costUsd: 0, minutes: 0 };
       let rec: TaskRecord | undefined;
       try {
+        rmSync(clone, { recursive: true, force: true, maxRetries: 3 }); // left by a killed attempt
         cloneAt(o.target.path, entry.baseSha, clone);
         mkdirSync(runDir, { recursive: true });
         for (const s of entry.sealed) {
@@ -193,16 +237,12 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
         try { rmSync(clone, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the logs are what matter */ }
       }
       replays.push(base);
+      save();
     }
   }
 
-  const results: Results = {
-    lightsout: git(o.root, ["rev-parse", "HEAD"]),
-    model,
-    config: createHash("sha256").update(readFileSync(o.configFile)).digest("hex"),
-    runs,
-    replays,
-  };
+  results.finished = true;
+  save();
   const prev = previousResults(benchDir, stamp);
   const prevOf = (runId: string) => prev?.replays.filter((r) => r.runId === runId) ?? [];
   const real = (rs: Replay[]) => rs.filter((r) => r.outcome !== "error");
@@ -217,8 +257,5 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
   const sum = (f: (r: Replay) => number) => Math.round(counted.reduce((a, r) => a + f(r), 0) * 100) / 100;
   const lines = [...outcomeLines, `pass rate ${passes}/${counted.length}, cost $${sum((r) => r.costUsd)}, ${sum((r) => r.minutes)} minutes`];
 
-  mkdirSync(benchDir, { recursive: true });
-  const file = join(benchDir, `${stamp}.json`);
-  writeFileSync(file, JSON.stringify(results, null, 2));
   return { lines, file, results };
 }
