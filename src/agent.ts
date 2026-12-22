@@ -19,7 +19,7 @@ export type AgentRun = {
 };
 
 /** The claude arguments for one Run. A resume doesn't restore the isolation flags, so every call gets them. */
-export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: number; resume?: string; plan?: boolean; jsonSchema?: object; plugins?: string[] }): string[] {
+export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: number; resume?: string; plan?: boolean; jsonSchema?: object; plugins?: string[]; images?: string[] }): string[] {
   // stream-json (it needs --verbose) lets the wrapper show each tool call in the Activity feed; the wrapper prints only the result event.
   const args = ["-p", "--output-format", "stream-json", "--verbose", "--model", o.model];
   if (o.resume) args.push("--resume", o.resume);
@@ -37,13 +37,22 @@ export function agentArgs(o: { model: string; maxTurns: number; maxBudgetUsd: nu
   args.push("--settings", JSON.stringify({ crossSessionInbound: "refuse" }));
   // Claude Code validates the final answer against the schema and re-prompts on a mismatch.
   if (o.jsonSchema) args.push("--json-schema", JSON.stringify(o.jsonSchema));
+  if (o.images) args.push("--input-format", "stream-json", "--tools", "");
   return args;
+}
+
+/** Attach PNGs directly so a visual reviewer cannot substitute the builder's account of the render. */
+export function agentInput(prompt: string, images?: string[]): string {
+  if (!images) return prompt;
+  const content = [{type:"text", text:prompt}, ...images.map(data => ({type:"image", source:{type:"base64",media_type:"image/png",data}}))];
+  return JSON.stringify({type:"user", message:{role:"user",content}}) + "\n";
 }
 
 /** One headless Claude Code Run in cwd. The only place lightsout starts an agent. */
 export function runAgent(o: {
   cwd: string;
   prompt: string;
+  images?: string[];
   model: string;
   maxTurns: number;
   maxBudgetUsd: number;
@@ -64,7 +73,7 @@ export function runAgent(o: {
   const feed = o.feed ? ["--feed", o.feed.home, o.feed.target, o.feed.prefix] : [];
   const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), ...feed, "claude", ...args], {
     cwd: o.cwd,
-    input: o.prompt,
+    input: agentInput(o.prompt, o.images),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     // Backstop only: the wrapper should always exit first.

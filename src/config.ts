@@ -18,6 +18,17 @@ export const Target = z.object({
   intake: z.enum(["text", "file", "github", "azure-boards"]).default("text"),
   // A GitHub issue search such as "label:ready-for-agent"; `watch` starts the open issues it finds. Absent: no pickup.
   pickup: z.string().optional(),
+  /** Respect native GitHub dependencies, optionally limiting intake to selected issues. */
+  github: z.object({ issues: z.array(z.number().int().positive()).optional() }).optional(),
+  /** Independent review sessions. Optional evidence comes from the private check. */
+  reviews: z.array(z.object({
+    name: z.string().regex(/^[\w-]+$/),
+    instructions: z.string().trim().min(1),
+    evidence: z.object({
+      context: z.string().regex(/^[\w-]+\.(json|txt|md)$/),
+      images: z.array(z.string().regex(/^[\w-]+\.png$/)).min(1).max(12).optional(),
+    }).optional(),
+  })).nonempty().optional(),
   delivery: z.enum(["commit", "branch", "pr"]).default("commit"),
   instructions: z.string().default(""),
   // Off by default: a Task waits only for a question (ADR 0011).
@@ -47,6 +58,8 @@ export const Target = z.object({
     })
     .prefault({}),
 }).superRefine((t, ctx) => {
+  if (t.github && t.intake !== "github") ctx.addIssue({ code: "custom", message: "github requires GitHub intake" });
+  if (t.reviews?.some(r => r.evidence) && !t.privateCheck) ctx.addIssue({ code: "custom", message: "review evidence requires a privateCheck" });
   if (t.privateCheck === undefined) return;
   const all = words(t.privateCheck);
   if (!all.some((w) => w)) { ctx.addIssue({ code: "custom", path: ["privateCheck"], message: "privateCheck is empty" }); return; }

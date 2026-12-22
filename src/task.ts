@@ -39,6 +39,7 @@ const TaskRecord = z.object({
   pr: z.string().optional(),
   /** The commit lightsout delivered; auto-merge only merges this one. */
   head: z.string().optional(),
+  review: z.object({ head:z.string(), base:z.string(), notes:z.string() }).optional(),
   /** The PR was merged by lightsout (ADR 0012). */
   merged: z.boolean().optional(),
   /** The base commit the Task branch was last synced with (ADR 0014); the merge hold diffs from it. */
