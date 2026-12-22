@@ -44,6 +44,25 @@ A Target can name a `"privateCheck": "<command line>"`: a program kept outside t
 
 With sealed tests, lightsout also scores how strong they are after the fresh check passed. In its own fresh checkout of HEAD it plants small single-edit bugs (a flipped comparison, `&&`/`||`, `true`/`false`, an integer plus one) on lines the Task added or changed, and runs the sealed command against each. The PR body gets a `## Sealed test strength` section: how many the tests caught and which survived. It never changes whether the Task ships or merges. `sealed.mutants` is the most bugs to plant (default 10; 0 turns it off); the whole step has a 10 minute limit.
 
+## Independent reviews
+
+Targets can request separate agent sessions after the fresh checkout passes its checks. Each reviewer receives the task, base and commit. Review costs count against the task budget. The builder gets one repair attempt for a fixable finding, shared with the fresh check. An inconclusive verdict, invalid response, missing evidence or changed checkout stops delivery. The PR includes the approved notes. Existing merge holds and sealed test requirements still apply.
+
+```json
+{
+  "privateCheck": "node D:/checks/render.mjs",
+  "reviews": [
+    { "name": "Code", "instructions": "Check the diff against the issue and repository standards." },
+    { "name": "Layout", "instructions": "Check the supplied image for clipping and overlap.",
+      "evidence": { "context": "measurements.json", "images": ["result.png"] } }
+  ]
+}
+```
+
+With reviews enabled, the private check receives `LIGHTSOUT_HEAD`, `LIGHTSOUT_ISSUE` (empty outside GitHub) and a new `LIGHTSOUT_EVIDENCE` directory per attempt. Write the named files there. A context file can be JSON, Markdown or plain text. Images are optional PNGs in the configured order. Lightsout sends the evidence to the configured Claude reviewer, keeps the files under the local run directory and publishes review notes on the PR. Image reviewers have tools disabled. Reviews that use only the checkout need no private check.
+
+For GitHub intake, set `"github": {}` to check GitHub dependency links as well as blockers in the issue body at intake, delivery and auto-merge. An optional `"github": { "issues": [10, 11] }` limits those runs to the listed issues. Use `{issue}` in the target instructions for the current issue number. Existing targets without these settings retain their normal intake and verification.
+
 ## Pings
 
 When a Task moves to a state a channel listens for (by default `waiting`, `done` or `stopped`), lightsout sends "`<target>: <task title> is <state>`" plus the PR or ticket link (no question text, no code) to every channel in the Target's `notify` list. Pings go out in the background; a failed one is recorded as `pingError` on the Task record and never stops it.

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runAgent, type AgentRun } from "./agent.ts";
@@ -17,6 +17,8 @@ import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFi
 import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
+import { reviewRevision } from "./review.ts";
+import { openBlockers, type Task } from "./intake.ts";
 
 export type Outcome = "committed" | "no-changes" | "failed" | "stopped" | "waiting";
 
@@ -190,7 +192,7 @@ function reviewHeld(rec: TaskRecord, target: Target, home: string, deps: Deps, a
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers };
 const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
 
 const inFlight = new Set<Promise<void>>();
@@ -321,9 +323,19 @@ function syncWithBase(home: string, rec: TaskRecord, target: Target, worktree: s
   return { reason: "", rounds };
 }
 
+function checkIssue(target: Target, task: Task, deps: Deps) {
+  if (!target.github) return;
+  const n = Number(issueOf(task));
+  if (!n || (target.github.issues && !target.github.issues.includes(n))) throw new Error(`Issue #${n} is not allowed for this target`);
+  const blocked = (deps.blockers ?? openBlockers)(target.path, n);
+  const text = blockersOf(task.body).filter(i => deps.issueState(target.path, i) !== "CLOSED");
+  if (blocked.length || text.length) throw new Error(`Issue #${n} blocked by ${[...new Set([...blocked,...text])].map(i => "#"+i).join(", ")}`);
+}
+
 /** Load the Task, make the worktree and save the record in `intake`. */
 export function start(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
   const task = deps.load(target.intake, ref, target.path);
+  checkIssue(target, task, deps);
   const runId = new Date().toISOString().replace(/\D/g, "").slice(0, 17);
   const branch = `lightsout/${runId}-${slugOf(task.title)}`;
   const runDir = join(home, "runs", targetName, runId);
@@ -459,8 +471,10 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps): n
     for (const issue of deps.issues(target.path, target.pickup!).sort((a, b) => a.number - b.number)) {
       try {
         if (seen.has(`github:${issue.number}`) || blockersOf(issue.body).some((n) => deps.issueState(target.path, n) !== "CLOSED")) continue;
+        if (target.github?.issues && !target.github.issues.includes(issue.number)) continue;
+        const next = start(targetName, target, String(issue.number), home, deps);
         picked.push(issue.number);
-        advance(start(targetName, target, String(issue.number), home, deps), target, home, deps);
+        advance(next, target, home, deps);
       } catch (e) {
         warn(home, targetName, `pickup: #${issue.number}: ${(e as Error).message}`);
       }
@@ -499,6 +513,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   } };
   const o = { home, target, deps };
   const { runDir, worktree, base } = rec;
+  const instructions = target.instructions.replaceAll("{issue}", issueOf(rec.task) ?? "");
   const stop = (reason: string, outcome: Outcome = "failed") => {
     setState(rec, "stopped", o, { reason });
     return outcome;
@@ -520,7 +535,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     } else if (rec.state === "plan") {
       // Plan mode changes nothing; the agent's last message is the plan (a reply resumes the session for a new one).
       const resume = rec.reply ? rec.sessionId : undefined;
-      agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, target.instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
+      agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
       writeFileSync(join(runDir, "plan-prompt.md"), agentOpts.prompt);
       const agent = deps.agent({ ...agentOpts, resume, plan: true }); // no schema: the last message is the plan text
       rec.reply = undefined;
@@ -539,12 +554,12 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       outcome = "waiting";
     } else if (rec.state === "build") {
       const resume = rec.reply ? rec.sessionId : undefined;
-      agentOpts.prompt = rec.reply && resume ? `${rec.reply}\n${CONTRACT}` : promptFor(rec.task.body, target.instructions);
+      agentOpts.prompt = rec.reply && resume ? `${rec.reply}\n${CONTRACT}` : promptFor(rec.task.body, instructions);
       writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
       let agent = deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema });
       if (resume && sessionGone(agent)) {
         rec.sessionId = undefined;
-        agentOpts.prompt = freshPrompt(rec, target.instructions);
+        agentOpts.prompt = freshPrompt(rec, instructions);
         writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
         agent = deps.agent({ ...agentOpts, jsonSchema: resultJsonSchema });
       }
@@ -673,7 +688,21 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         git(worktree, ["commit", "-q", "-m", SEALED_COMMIT, "--", ...names]);
       };
       commitSealed();
-      const fresh = () => freshCheck({ worktree, setup: target.setup, gate: target.gate, sealed: target.sealed && rec.sealed?.length ? { command: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), files: rec.sealed } : undefined, privateCheck: target.privateCheck ? { command: target.privateCheck, base: refSha(worktree, rec.syncedBase ?? base), sealedRun: target.sealed && rec.sealed?.length ? target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")) : "" } : undefined });
+      const fresh = () => {
+        rec.review = undefined;
+        const reviews = target.reviews;
+        const dir = reviews && mkdtempSync(join(runDir, "review-"));
+        const head = reviews && refSha(worktree, "HEAD");
+        const env = dir && head ? { LIGHTSOUT_EVIDENCE: dir, LIGHTSOUT_ISSUE: issueOf(rec.task) ?? "", LIGHTSOUT_HEAD: head } : undefined;
+        const sealed = target.sealed && rec.sealed?.length ? { command: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), files: rec.sealed } : undefined;
+        return freshCheck({ worktree, setup:target.setup, gate:target.gate, sealed,
+          privateCheck: target.privateCheck ? {command:target.privateCheck,base:refSha(worktree,rec.syncedBase ?? base),sealedRun:sealed?.command ?? "", env} : undefined,
+          review: reviews && dir && head ? cwd => {
+            log(home, rec, "verify: " + reviews.map(r => r.name).join(", "));
+            return reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:agentOpts });
+          } : undefined,
+        });
+      };
       let clean = fresh();
       writeFileSync(join(runDir, "fresh.log"), clean.output);
       if (!clean.ok) {
@@ -715,6 +744,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         const err = fetchBase(worktree);
         let now = "";
         try { now = refSha(worktree, base); } catch { /* keep the last sync */ }
+        if (target.reviews && (err || !now)) syncHold = "cannot confirm the reviewed base";
         if (!err && now && now !== rec.syncedBase) {
           if ((rec.resyncs ?? 0) < 2) {
             rec.resyncs = (rec.resyncs ?? 0) + 1;
@@ -730,13 +760,15 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       outcome = Number(git(worktree, ["rev-list", "--count", `${base}..HEAD`])) > 0 ? "committed" : "no-changes";
       try {
         if (outcome === "committed" && target.delivery !== "commit") {
+          checkIssue(target,rec.task,deps);
+          rec.head = refSha(worktree,"HEAD");
+          if (target.reviews && (!rec.review || rec.review.head !== rec.head || rec.review.base !== rec.syncedBase)) throw new Error("No approval for the current revision and base");
           const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
           const retryNote = rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "";
           const stale = rec.resultStale;
           const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `The Gate and sealed tests also passed in a clean checkout of the committed HEAD (setup run again there)${target.privateCheck ? ", and the private check accepted the change" : ""}.\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
-          rec.head = git(worktree, ["rev-parse", "HEAD"]).trim();
-          rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body });
+          rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body: (rec.review?.notes ?? "") + body });
           log(home, rec, `ship: delivered ${rec.pr ?? rec.branch}`);
         }
       } catch (e) {
@@ -783,6 +815,8 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       // Merge only with sealed tests that passed in verify (else the Task would not be here); after the worktree is gone, so --delete-branch can drop the local branch. Azure PRs stay drafts.
       if (canMerge && !rec.mergeHeld) {
         try {
+          checkIssue(target,rec.task,deps);
+          if (target.reviews && (fetchBase(target.path) || refSha(target.path,base) !== rec.review?.base)) throw new Error("Base changed after review");
           deps.merge(target.path, rec.pr!, rec.head!);
           rec.merged = true;
           log(home, rec, "ship: merged");

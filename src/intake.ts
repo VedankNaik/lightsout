@@ -89,6 +89,13 @@ export function issueState(cwd: string, n: number): string {
   return z.object({ state: z.string() }).parse(JSON.parse(execFileSync("gh", ["issue", "view", String(n), "--json", "state"], { cwd, encoding: "utf8", stdio: "pipe" }))).state;
 }
 
+/** GitHub dependency links are separate from references in an issue body. */
+export function openBlockers(cwd: string, n: number): number[] {
+  const out = execFileSync("gh", ["api", `repos/{owner}/{repo}/issues/${n}/dependencies/blocked_by`, "--paginate", "--slurp"], { cwd, encoding:"utf8", stdio:"pipe" });
+  const dependency = z.object({ number: z.number(), state: z.enum(["open","closed"]) });
+  return z.array(z.array(dependency)).parse(JSON.parse(out)).flat().filter(d => d.state === "open").map(d => d.number);
+}
+
 /** The issue numbers named by `Blocked by #a, #b` lines in a body. */
 export const blockersOf = (body: string): number[] => [...body.matchAll(/blocked by\s+((?:#\d+(?:\s*,\s*)?)+)/gi)].flatMap((m) => [...m[1].matchAll(/\d+/g)].map((x) => Number(x[0])));
 

@@ -31,7 +31,8 @@ export function freshCheck(o: {
   gate: string[];
   sealed?: { command: string; files: { path: string; sha256: string }[] };
   /** ADR 0006: the Target's private check; runs last, only when everything else passed. */
-  privateCheck?: { command: string; base: string; sealedRun: string };
+  privateCheck?: { command: string; base: string; sealedRun: string; env?: NodeJS.ProcessEnv };
+  review?: (checkout: string) => PrivateVerdict;
 }): { ok: boolean; output: string; missing: string[]; verdict?: PrivateVerdict } {
   const dir = mkdtempSync(join(tmpdir(), "lightsout-fresh-"));
   const path = join(dir, "checkout");
@@ -55,12 +56,17 @@ export function freshCheck(o: {
       ok = ok && run([o.sealed.command]);
     }
     if (ok && o.privateCheck) {
-      const r = runCommands(path, [o.privateCheck.command], { env: { LIGHTSOUT_BASE: o.privateCheck.base, LIGHTSOUT_SEALED_RUN: o.privateCheck.sealedRun }, timeoutMs: PRIVATE_CHECK_TIMEOUT_MS });
+      const r = runCommands(path, [o.privateCheck.command], { env: { ...o.privateCheck.env, LIGHTSOUT_BASE: o.privateCheck.base, LIGHTSOUT_SEALED_RUN: o.privateCheck.sealedRun }, timeoutMs: PRIVATE_CHECK_TIMEOUT_MS });
       output += r.output;
       // cmd.exe answers a missing program with exit 1, which must not pass for a repair.
       const missingProgram = /is not recognized as an internal or external command|command not found/i.test(r.output);
       const last = lastLine(r.output, o.privateCheck.command);
       const verdict: PrivateVerdict = r.status === 0 ? { kind: "accepted" } : r.status === 1 && !missingProgram ? { kind: "repair", last } : { kind: "refused", last };
+      if (verdict.kind !== "accepted" || !o.review) return { ok: verdict.kind === "accepted", output, missing: [], verdict };
+    }
+    if (ok && o.review) {
+      const verdict = o.review(path);
+      if (verdict.kind !== "accepted") output += "\nAutomated review: " + verdict.last + "\n";
       return { ok: verdict.kind === "accepted", output, missing: [], verdict };
     }
     if (ok) return { ok, output, missing: [] };
