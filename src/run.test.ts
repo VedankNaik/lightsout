@@ -1275,3 +1275,22 @@ test("watch: no network retry at autoRetries 5, an old limitRetries 5, or after 
   watchRound("t", c.s.target, c.s.home, c.s.deps, new Date(c.at + 3 * 3_600_000));
   expect(loadTaskRecord("t", c.rec.runId, c.s.home).state).toBe("stopped");
 });
+
+test("build: a failed resumed call keeps the reply and session, so a retry resumes with the reply", () => {
+  const s = setup({ agentText: result({ question: "which db?" }) });
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  s.deps.agent = () => ({ ...agentRun(""), ok: false, reason: "usage limit reached", sessionId: undefined });
+  const failed = advance(resume(rec, s.target, "use sqlite", s.home, s.deps), s.target, s.home, s.deps);
+  expect(failed.state).toBe("stopped");
+  const seen: { prompt: string; resume?: string }[] = [];
+  s.deps.agent = (opts) => {
+    seen.push({ prompt: opts.prompt, resume: opts.resume });
+    return agentRun(result());
+  };
+  const out = advance(retry(loadTaskRecord("t", rec.runId, s.home), s.target, s.home, s.deps), s.target, s.home, s.deps);
+  expect(out.state).toBe("done");
+  expect(seen).toHaveLength(1);
+  expect(seen[0].resume).toBe("s1");
+  expect(seen[0].prompt).toContain("use sqlite");
+});

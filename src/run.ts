@@ -562,10 +562,10 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
       writeFileSync(join(runDir, "plan-prompt.md"), agentOpts.prompt);
       const agent = deps.agent({ ...agentOpts, resume, plan: true }); // no schema: the last message is the plan text
-      rec.reply = undefined;
       writeFileSync(join(runDir, "plan.json"), agent.stdout);
-      rec.sessionId = agent.sessionId;
+      rec.sessionId = agent.sessionId ?? rec.sessionId;
       if (!agent.ok) { outcome = stop(agent.reason); continue; }
+      rec.reply = undefined;
       const plan = agent.text?.trim();
       if (!plan) { outcome = stop("plan run returned no plan", "stopped"); continue; }
       setState(rec, "waiting", o, { waitingFor: { kind: "plan", text: plan } });
@@ -587,11 +587,11 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
         agent = deps.agent({ ...agentOpts, jsonSchema: resultJsonSchema });
       }
-      rec.reply = undefined;
       writeFileSync(join(runDir, "agent.json"), agent.stdout);
       writeFileSync(join(runDir, "agent.err"), agent.stderr);
-      rec.sessionId = agent.sessionId;
+      rec.sessionId = agent.sessionId ?? rec.sessionId;
       if (!agent.ok) { outcome = stop(agent.reason); continue; }
+      rec.reply = undefined;
       const parsed = parseResult(agent.text);
       if (parsed.result) {
         writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(parsed.result.assumptions, null, 2));
