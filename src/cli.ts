@@ -209,7 +209,7 @@ if (command === "watch") {
     inRound = false;
     idleRounds = round.idle ? idleRounds + 1 : 0;
     if (words.includes("--once")) break;
-    if (started.length >= max) {
+    if (max !== Infinity && started.length > 0) {
       const recs = listTasks(targetName, join(homedir(), ".lightsout"));
       if (!started.some((id) => { const r = recs.find((x) => x.runId === id); return r && canMoveOn(r); })) break;
     }
