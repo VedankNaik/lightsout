@@ -805,7 +805,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       let reviewable: { reason: string; diff: string } | undefined;
       if (canMerge) {
         try {
-          const files = parseNameStatus(git(worktree, ["diff", "--name-status", "-z", "--no-renames", rec.syncedBase ?? base, rec.head!]));
+          const files = parseNameStatus(git(worktree, ["diff", "--name-status", "-z", rec.syncedBase ?? base, rec.head!]));
           const reason = mergeHoldReason(files, target.hold);
           rec.mergeHeld = syncHold ?? reason;
           // ADR 0016: an agent reviews a hold from the files only, never one from the sync, and never a change to CI or agent instructions.

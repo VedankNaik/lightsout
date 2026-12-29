@@ -1,5 +1,9 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { expect, test } from "vitest";
-import { mergeHoldReason, parseNameStatus } from "./hold.ts";
+import { humanOnlyFiles, mergeHoldReason, parseNameStatus } from "./hold.ts";
 
 const M = (path: string) => ({ status: "M", path });
 
@@ -45,4 +49,46 @@ test("hold list: outside paths, empty or missing list change nothing", () => {
   expect(mergeHoldReason([M("src/other.ts"), M("src/gates.ts")], ["src/gate.ts", "lib/"])).toBeUndefined();
   expect(mergeHoldReason([M("src/gate.ts")], [])).toBeUndefined();
   expect(mergeHoldReason([M("src/gate.ts")])).toBeUndefined();
+});
+
+test("parseNameStatus: rename and copy entries carry two paths", () => {
+  const out = "M\0a.ts\0D\0b.ts\0A\0c.ts\0R100\0old.ts\0new.ts\0C075\0src.ts\0copy.ts\0M\0z.ts\0";
+  expect(parseNameStatus(out)).toEqual([
+    { status: "M", path: "a.ts" }, { status: "D", path: "b.ts" }, { status: "A", path: "c.ts" },
+    { status: "R100", from: "old.ts", path: "new.ts" }, { status: "C075", from: "src.ts", path: "copy.ts" }, { status: "M", path: "z.ts" },
+  ]);
+});
+
+test("hold: a renamed test is not a removed test; other reasons match either path", () => {
+  expect(mergeHoldReason([{ status: "R100", from: "test/a.test.ts", path: "test/sub/a.test.ts" }])).toBeUndefined();
+  expect(mergeHoldReason([{ status: "R100", from: "CLAUDE.md", path: "docs/old.md" }])).toBe("touches agent instructions: docs/old.md");
+  expect(mergeHoldReason([{ status: "R090", from: "src/gate/x.ts", path: "src/x.ts" }], ["src/gate/"])).toBe("touches safety-critical files: src/x.ts");
+  expect(humanOnlyFiles([{ status: "R100", from: "CLAUDE.md", path: "docs/old.md" }])).toEqual(["docs/old.md"]);
+});
+
+test("hold: real git repo, renames are detected", () => {
+  const repo = mkdtempSync(join(tmpdir(), "hold-rename-"));
+  try {
+    const g = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo, encoding: "utf8" });
+    g("init", "-q", "-b", "main");
+    mkdirSync(join(repo, "test"));
+    mkdirSync(join(repo, "src/gate"), { recursive: true });
+    writeFileSync(join(repo, "test/foo.test.ts"), "test('a', () => {});\n".repeat(5));
+    writeFileSync(join(repo, "CLAUDE.md"), "rules\nmore rules\nand more\n");
+    writeFileSync(join(repo, "src/gate/x.ts"), "export const x = 1;\nexport const y = 2;\n");
+    g("add", "-A"); g("commit", "-q", "-m", "base");
+    const files = (setup: () => void, hold: string[] = []) => {
+      setup(); g("add", "-A"); g("commit", "-q", "-m", "c");
+      const f = parseNameStatus(g("diff", "--name-status", "-z", "HEAD~1", "HEAD"));
+      return { f, reason: mergeHoldReason(f, hold) };
+    };
+    mkdirSync(join(repo, "test/sub"));
+    expect(files(() => g("mv", "test/foo.test.ts", "test/sub/foo.test.ts")).reason).toBeUndefined();
+    expect(files(() => g("rm", "-q", "test/sub/foo.test.ts")).reason).toBe("touches removed tests: test/sub/foo.test.ts");
+    mkdirSync(join(repo, "docs"));
+    const c = files(() => g("mv", "CLAUDE.md", "docs/old-claude.md"));
+    expect(c.reason).toBe("touches agent instructions: docs/old-claude.md");
+    expect(humanOnlyFiles(c.f)).toEqual(["docs/old-claude.md"]);
+    expect(files(() => g("mv", "src/gate/x.ts", "src/x.ts"), ["src/gate/"]).reason).toBe("touches safety-critical files: src/x.ts");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });
