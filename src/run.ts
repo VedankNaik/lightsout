@@ -390,7 +390,7 @@ export function shouldStopWatching(idleRounds: number): boolean {
 }
 
 /** One watch round: resume every waiting Task of the target that has a reply, one at a time. A Task that errors is skipped, never fatal. Then, if the target has `pickup`, start the next ready tickets. Returns the round's line and whether it was idle. */
-export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date()): { line: string; idle: boolean } {
+export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date(), room = Infinity): { line: string; idle: boolean; started: string[] } {
   stopInterrupted(targetName, home);
   const waiting = listTasks(targetName, home).filter((r) => r.state === "waiting");
   const resumed: string[] = [];
@@ -450,30 +450,54 @@ export function watchRound(targetName: string, target: Target, home = join(homed
       warn(home, targetName, `${rec.task.source} ${rec.runId} ${(e as Error).message}`);
     }
   }
-  const picked = target.pickup ? pickUp(targetName, target, home, deps) : [];
+  const started: string[] = [];
+  const picked = target.pickup && room > 0 ? pickUp(targetName, target, home, deps, room, started) : [];
   // Idle: nothing happened, and no waiting question could still time out (a high-risk one is final once its note is posted).
   const mayTimeOut = waiting.some((r) => r.state === "waiting" && r.waitingFor?.kind === "question" && ((r.waitingFor.risk === "low" && r.waitingFor.default) || !r.blockedPosted));
   const summary = `waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
   appendActivity(home, targetName, `watch: ${summary}`, now);
-  return { line: `[${now.toTimeString().slice(0, 8)}] ${summary}`, idle: !resumed.length && !retried.length && !picked.length && !mayTimeOut };
+  return { line: `[${now.toTimeString().slice(0, 8)}] ${summary}`, idle: !resumed.length && !retried.length && !picked.length && !mayTimeOut, started };
+}
+
+/** Whether a Task that `watch` started can still move on without a person: it is mid-run, stopped with an automatic retry to come, or waiting on a question that times out into its default. */
+export function canMoveOn(rec: TaskRecord): boolean {
+  if (rec.state === "done") return false;
+  if (rec.state === "waiting") return rec.waitingFor?.kind === "question" && rec.waitingFor.risk === "low" && !!rec.waitingFor.default;
+  if (rec.state !== "stopped") return true;
+  const reason = rec.reason ?? "";
+  const count = rec.autoRetries ?? rec.limitRetries ?? 0;
+  return count < 5 && !/Gate still failing after the repair rounds/i.test(reason) && (/hit your .*limit/i.test(reason) || NETWORK_STOP.test(reason));
+}
+
+/** The `watch --max` exit report: each Task it started and how it stands. */
+export function startedReport(targetName: string, runIds: string[], home = join(homedir(), ".lightsout")): string[] {
+  const recs = listTasks(targetName, home);
+  return runIds.map((id) => {
+    const r = recs.find((x) => x.runId === id);
+    if (!r) return `${id}: record not found`;
+    const issue = issueOf(r.task);
+    return `${issue ? `#${issue} ` : ""}${id}: ${r.state}${r.state === "stopped" && r.reason ? ` (${r.reason})` : ""}${r.state === "waiting" ? " (waiting for a person)" : ""}`;
+  });
 }
 
 /** Stop reasons caused by the network, not the Task: `watch` retries them after 10 minutes. */
 export const NETWORK_STOP =/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host|Can't reach the API server|error connecting to|Connection timed out|unable to access 'https:\/\//i;
 
 /** Start and advance the open issues matching `pickup`, oldest first, when no Task of the target is mid-run. Returns the issue numbers started. */
-function pickUp(targetName: string, target: Target, home: string, deps: Deps): number[] {
+function pickUp(targetName: string, target: Target, home: string, deps: Deps, room = Infinity, started: string[] = []): number[] {
   const picked: number[] = [];
   try {
     const tasks = listTasks(targetName, home);
     if (tasks.some((r) => r.state !== "waiting" && r.state !== "done" && r.state !== "stopped")) return picked;
     const seen = new Set(tasks.map((r) => r.task.source));
     for (const issue of deps.issues(target.path, target.pickup!).sort((a, b) => a.number - b.number)) {
+      if (picked.length >= room) break;
       try {
         if (seen.has(`github:${issue.number}`) || blockersOf(issue.body).some((n) => deps.issueState(target.path, n) !== "CLOSED")) continue;
         if (target.github?.issues && !target.github.issues.includes(issue.number)) continue;
         const next = start(targetName, target, String(issue.number), home, deps);
         picked.push(issue.number);
+        started.push(next.runId);
         advance(next, target, home, deps);
       } catch (e) {
         warn(home, targetName, `pickup: #${issue.number}: ${(e as Error).message}`);

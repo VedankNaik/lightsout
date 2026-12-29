@@ -93,7 +93,7 @@ A channel whose variable is not set fails its ping with a message naming the var
 
 ## Watch in the background (Windows)
 
-`pnpm lightsout watch <name> --once` runs one watch round and exits. To run a round every few minutes without a terminal, register a Windows scheduled task:
+`pnpm lightsout watch <name> --once` runs one watch round and exits. `--max <n>` (a positive whole number) starts at most `n` new Tasks by pickup over the life of the process, oldest first; resumed and retried Tasks don't count. Once the limit is reached `watch` keeps resuming and retrying, picks up nothing new, and exits when none of the Tasks it started can move on by itself (done, stopped with no automatic retry to come, or waiting for a person), printing how each ended. With `--once` the single round starts at most `n`. To run a round every few minutes without a terminal, register a Windows scheduled task:
 
 ```
 pnpm lightsout schedule <name> [--every <minutes>]   # default 5; task "lightsout-watch-<name>"
