@@ -53,11 +53,14 @@ const freshPrompt = (rec: TaskRecord, instructions: string) => `${promptFor(rec.
 
 This Task was started before; the session that held that work is gone. The worktree still holds the earlier commits: look at \`git log\` and the diff against ${rec.base} before carrying on.
 ${rec.approvedPlan ? `\nThe approved plan:\n\n${rec.approvedPlan}\n` : ""}${rec.askedQuestion ? `\nThe question that was asked:\n\n${rec.askedQuestion}\n` : ""}
-${rec.reply}
+${replyText(rec)}
 Continue the Task from there.
 ${CONTRACT}`;
 
-const quoteReply = (reply: string) => `Your question was answered:\n\n${reply}\n`;
+const replyText = (rec: TaskRecord): string =>
+  rec.replyKind === "answer" ? `Your question was answered:\n\n${rec.reply}\n`
+  : rec.replyKind === "revision" ? `New instructions for the plan:\n\n${rec.reply}\n\nReply with the revised plan, changing nothing.`
+  : rec.reply ?? "";
 
 // git worktree remove fails on Windows inside pnpm's node_modules ("Directory not empty"), so Node deletes it.
 function removeWorktree(repo: string, worktree: string): boolean {
@@ -359,9 +362,9 @@ export function findReply(rec: TaskRecord, target: Target, reply?: string, deps 
 /** Hand a reply to a waiting Task: the next `advance` resumes its agent session with it. */
 export function resume(rec: TaskRecord, target: Target, reply: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
   const o = { home, target, deps };
-  if (rec.waitingFor?.kind !== "plan") setState(rec, "build", o, { askedQuestion: rec.waitingFor?.text, waitingFor: undefined, reply: quoteReply(reply) });
-  else if (isApproval(reply)) setState(rec, "build", o, { approvedPlan: rec.waitingFor.text, waitingFor: undefined, reply: "The plan is approved. Implement it." });
-  else setState(rec, "plan", o, { waitingFor: undefined, reply: `New instructions for the plan:\n\n${reply}\n\nReply with the revised plan, changing nothing.` });
+  if (rec.waitingFor?.kind !== "plan") setState(rec, "build", o, { askedQuestion: rec.waitingFor?.text, waitingFor: undefined, reply, replyKind: "answer" });
+  else if (isApproval(reply)) setState(rec, "build", o, { approvedPlan: rec.waitingFor.text, waitingFor: undefined, reply: "The plan is approved. Implement it.", replyKind: undefined });
+  else setState(rec, "plan", o, { waitingFor: undefined, reply, replyKind: "revision" });
   return rec;
 }
 
@@ -559,13 +562,14 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     } else if (rec.state === "plan") {
       // Plan mode changes nothing; the agent's last message is the plan (a reply resumes the session for a new one).
       const resume = rec.reply ? rec.sessionId : undefined;
-      agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
+      agentOpts.prompt = rec.reply && resume ? replyText(rec) : `${promptFor(rec.task.body, instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
       writeFileSync(join(runDir, "plan-prompt.md"), agentOpts.prompt);
       const agent = deps.agent({ ...agentOpts, resume, plan: true }); // no schema: the last message is the plan text
       writeFileSync(join(runDir, "plan.json"), agent.stdout);
       rec.sessionId = agent.sessionId ?? rec.sessionId;
       if (!agent.ok) { outcome = stop(agent.reason); continue; }
       rec.reply = undefined;
+      rec.replyKind = undefined;
       const plan = agent.text?.trim();
       if (!plan) { outcome = stop("plan run returned no plan", "stopped"); continue; }
       setState(rec, "waiting", o, { waitingFor: { kind: "plan", text: plan } });
@@ -578,7 +582,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       outcome = "waiting";
     } else if (rec.state === "build") {
       const resume = rec.reply ? rec.sessionId : undefined;
-      agentOpts.prompt = rec.reply && resume ? `${rec.reply}\n${CONTRACT}` : promptFor(rec.task.body, instructions);
+      agentOpts.prompt = rec.reply && resume ? `${replyText(rec)}\n${CONTRACT}` : promptFor(rec.task.body, instructions);
       writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
       let agent = deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema });
       if (resume && sessionGone(agent)) {
@@ -592,6 +596,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       rec.sessionId = agent.sessionId ?? rec.sessionId;
       if (!agent.ok) { outcome = stop(agent.reason); continue; }
       rec.reply = undefined;
+      rec.replyKind = undefined;
       const parsed = parseResult(agent.text);
       if (parsed.result) {
         writeFileSync(join(runDir, "assumptions.json"), JSON.stringify(parsed.result.assumptions, null, 2));
@@ -606,7 +611,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         if (asked >= 10) { outcome = stop("the agent kept asking questions during a bench replay"); continue; }
         const assumed = q.default || "use your own judgement";
         rec.lightsoutAssumptions = [...(rec.lightsoutAssumptions ?? []), { point: q.text, assumed, why: "bench replay: nobody to ask", risk: q.risk }];
-        setState(rec, "build", o, { askedQuestion: q.text, reply: `Nobody can answer your question. Go ahead with: ${assumed}\n` });
+        setState(rec, "build", o, { askedQuestion: q.text, reply: `Nobody can answer your question. Go ahead with: ${assumed}\n`, replyKind: undefined });
       } else if (parsed.result?.question) {
         const q = parsed.result.question;
         setState(rec, "waiting", o, { waitingFor: { kind: "question", text: q.text, risk: q.risk, default: q.default }, blockedPosted: false });
