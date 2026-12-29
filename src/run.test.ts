@@ -447,6 +447,14 @@ test("pickup: an issue with an open blocker is skipped until the blocker closes"
   expect(listTasks("t", s.home).map((r) => r.state)).toEqual(["done"]);
 });
 
+test("pickup: room limits how many are started, oldest first", () => {
+  const s = pickupSetup([{ number: 3 }, { number: 1 }, { number: 2 }]);
+  const r = watchRound("t", s.target, s.home, s.deps, new Date(), 2);
+  expect(r.line).toContain("picked up #1 #2");
+  expect(r.started).toHaveLength(2);
+  expect(watchRound("t", s.target, s.home, s.deps, new Date(), 0).line).toContain("picked up none");
+});
+
 test("pickup: an issue with an existing record is skipped, and two eligible ones run oldest first", () => {
   const s = pickupSetup([{ number: 3 }, { number: 1 }, { number: 2 }]);
   const seen: string[] = [];

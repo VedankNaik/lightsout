@@ -8,8 +8,8 @@ import { loadTarget } from "./config.ts";
 import { initTarget } from "./init.ts";
 import { outcomeLines } from "./report.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
-import { advance, findReply, flushPings, resume, retry, shouldStopWatching, start, watchRound } from "./run.ts";
-import { defaultHome, loadTaskRecord, statusLines } from "./task.ts";
+import { advance, canMoveOn, findReply, flushPings, resume, retry, shouldStopWatching, start, startedReport, watchRound } from "./run.ts";
+import { defaultHome, listTasks, loadTaskRecord, statusLines } from "./task.ts";
 import { activityFile, appendActivity } from "./activity.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -184,8 +184,10 @@ if (command === "retry") {
 if (command === "watch") {
   const i = words.indexOf("--every");
   const every = i >= 0 ? Number(words[i + 1]) : 5;
-  if (!targetName || !(every > 0)) {
-    console.error("usage: pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once]");
+  const mi = words.indexOf("--max");
+  const max = mi >= 0 ? (/^\d+$/.test(words[mi + 1] ?? "") ? Number(words[mi + 1]) : NaN) : Infinity;
+  if (!targetName || !(every > 0) || !(max >= 1)) {
+    console.error("usage: pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once] [--max <n>]");
     process.exit(2);
   }
   const target = loadTarget(join(root, "targets", `${targetName}.json`));
@@ -193,6 +195,7 @@ if (command === "watch") {
   let stopped = false;
   let inRound = false;
   let idleRounds = 0;
+  const started: string[] = [];
   process.on("SIGINT", () => {
     if (!inRound) process.exit(0);
     stopped = true;
@@ -200,12 +203,22 @@ if (command === "watch") {
   while (!stopped) {
     inRound = true;
     console.log(`[${new Date().toTimeString().slice(0, 8)}] round start`);
-    const round = watchRound(targetName, target);
+    const round = watchRound(targetName, target, undefined, undefined, undefined, max - started.length);
+    started.push(...round.started);
     console.log(round.line);
     inRound = false;
     idleRounds = round.idle ? idleRounds + 1 : 0;
-    if (words.includes("--once") || (words.includes("--until-idle") && shouldStopWatching(idleRounds))) break;
+    if (words.includes("--once")) break;
+    if (max !== Infinity && started.length > 0) {
+      const recs = listTasks(targetName, join(homedir(), ".lightsout"));
+      if (!started.some((id) => { const r = recs.find((x) => x.runId === id); return r && canMoveOn(r); })) break;
+    }
+    if (words.includes("--until-idle") && shouldStopWatching(idleRounds)) break;
     if (!stopped) await new Promise((r) => setTimeout(r, every * 60_000));
+  }
+  if (max !== Infinity) {
+    console.log(`started ${started.length} of at most ${max}:`);
+    for (const l of startedReport(targetName, started)) console.log(`  ${l}`);
   }
   await flushPings();
   process.exit(0);
@@ -216,7 +229,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       'usage: pnpm lightsout run <target> "<task text>" [--plan | --no-plan]',
       '       pnpm lightsout resume <target> <run id> [--reply "<text>"]',
       "       pnpm lightsout retry <target> <run id>",
-      "       pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once]",
+      "       pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once] [--max <n>]",
       "       pnpm lightsout schedule <target> [--every <minutes>]",
       "       pnpm lightsout unschedule <target>",
       "       pnpm lightsout status [<target>]",
