@@ -28,6 +28,8 @@ const TaskRecord = z.object({
   lightsoutAssumptions: z.array(Assumption).optional(),
   /** A reply to hand the resumed agent session on the next build. */
   reply: z.string().optional(),
+  /** How `reply` is framed for the agent: a raw answer to a question. Unset: `reply` is used as is. */
+  replyKind: z.enum(["answer"]).optional(),
   /** The plan the person approved and the last question asked, kept so a build can start a fresh session if the old one is gone. */
   approvedPlan: z.string().optional(),
   askedQuestion: z.string().optional(),
