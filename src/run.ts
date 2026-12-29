@@ -59,7 +59,6 @@ ${CONTRACT}`;
 
 const replyText = (rec: TaskRecord): string =>
   rec.replyKind === "answer" ? `Your question was answered:\n\n${rec.reply}\n`
-  : rec.replyKind === "revision" ? `New instructions for the plan:\n\n${rec.reply}\n\nReply with the revised plan, changing nothing.`
   : rec.reply ?? "";
 
 // git worktree remove fails on Windows inside pnpm's node_modules ("Directory not empty"), so Node deletes it.
@@ -364,7 +363,7 @@ export function resume(rec: TaskRecord, target: Target, reply: string, home = jo
   const o = { home, target, deps };
   if (rec.waitingFor?.kind !== "plan") setState(rec, "build", o, { askedQuestion: rec.waitingFor?.text, waitingFor: undefined, reply, replyKind: "answer" });
   else if (isApproval(reply)) setState(rec, "build", o, { approvedPlan: rec.waitingFor.text, waitingFor: undefined, reply: "The plan is approved. Implement it.", replyKind: undefined });
-  else setState(rec, "plan", o, { waitingFor: undefined, reply, replyKind: "revision" });
+  else setState(rec, "plan", o, { waitingFor: undefined, reply });
   return rec;
 }
 
@@ -562,7 +561,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     } else if (rec.state === "plan") {
       // Plan mode changes nothing; the agent's last message is the plan (a reply resumes the session for a new one).
       const resume = rec.reply ? rec.sessionId : undefined;
-      agentOpts.prompt = rec.reply && resume ? replyText(rec) : `${promptFor(rec.task.body, instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
+      agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
       writeFileSync(join(runDir, "plan-prompt.md"), agentOpts.prompt);
       const agent = deps.agent({ ...agentOpts, resume, plan: true }); // no schema: the last message is the plan text
       writeFileSync(join(runDir, "plan.json"), agent.stdout);
