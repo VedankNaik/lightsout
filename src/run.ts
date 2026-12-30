@@ -62,6 +62,11 @@ const replyText = (rec: TaskRecord): string =>
   rec.replyKind === "answer" ? `Your question was answered:\n\n${rec.reply}\n`
   : rec.reply ?? "";
 
+/** The one place the sealed command line is built from the target's `run` template. */
+function sealedCommand(run: string, paths: string[]): string {
+  return run.replaceAll("{files}", paths.map((p) => `"${p}"`).join(" "));
+}
+
 // git worktree remove fails on Windows inside pnpm's node_modules ("Directory not empty"), so Node deletes it.
 function removeWorktree(repo: string, worktree: string): boolean {
   try {
@@ -126,7 +131,7 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
       copyFileSync(abs, dest);
       out.push({ path: rel.replaceAll("\\", "/"), sha256: createHash("sha256").update(readFileSync(abs)).digest("hex") });
     }
-    const run = runCommands(scratch, [sealed.run.replaceAll("{files}", out.map((f) => `"${f.path}"`).join(" "))]);
+    const run = runCommands(scratch, [sealedCommand(sealed.run, out.map((f) => f.path))]);
     writeFileSync(join(rec.runDir, "sealed.log"), run.output);
     if (run.ok) return "sealed tests pass before any change, so they test nothing";
     rec.sealed = out;
@@ -358,7 +363,7 @@ function runSealed(home: string, rec: TaskRecord, target: Target, worktree: stri
       copied.push(f.path);
       if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
     }
-    const run = runCommands(worktree, [target.sealed!.run.replaceAll("{files}", files.map((f) => `"${f}"`).join(" "))]);
+    const run = runCommands(worktree, [sealedCommand(target.sealed!.run, files)]);
     writeFileSync(join(runDir, "sealed.log"), run.output);
     return { ...run, reason: "" };
   };
@@ -733,7 +738,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         const dir = reviews && mkdtempSync(join(runDir, "review-"));
         const head = reviews && refSha(worktree, "HEAD");
         const env = dir && head ? { LIGHTSOUT_EVIDENCE: dir, LIGHTSOUT_ISSUE: issueOf(rec.task) ?? "", LIGHTSOUT_HEAD: head } : undefined;
-        const sealed = target.sealed && rec.sealed?.length ? { command: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), files: rec.sealed } : undefined;
+        const sealed = target.sealed && rec.sealed?.length ? { command: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), files: rec.sealed } : undefined;
         return freshCheck({ worktree, setup:target.setup, gate:target.gate, sealed,
           privateCheck: target.privateCheck ? {command:target.privateCheck,base:refSha(worktree,rec.syncedBase ?? base),sealedRun:sealed?.command ?? "", env} : undefined,
           review: reviews && dir && head ? cwd => {
@@ -769,7 +774,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       }
       if (target.sealed && rec.sealed?.length && (target.sealed.mutants ?? 10) > 0) {
         try {
-          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: target.sealed.run.replaceAll("{files}", rec.sealed.map((f) => `"${f.path}"`).join(" ")), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
+          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
         } catch (e) {
           log(home, rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
         }
