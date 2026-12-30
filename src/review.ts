@@ -26,11 +26,14 @@ export function reviewRevision(o: {
   reviews: NonNullable<Target["reviews"]>; agent: typeof runAgent; options: Parameters<typeof runAgent>[0];
 }): PrivateVerdict {
   const { cwd, rec, base, head, dir } = o;
+  // Setup, Gate and sealed tests may leave untracked files; compare against the state before any reviewer runs.
+  let baseline: string | undefined;
   const stable = () => {
-    if (git(cwd, ["rev-parse", "HEAD"]) !== head || git(cwd, ["status", "--porcelain"])) throw new Error("Review checkout changed");
+    if (git(cwd, ["rev-parse", "HEAD"]) !== head || git(cwd, ["status", "--porcelain"]) !== baseline) throw new Error("Review checkout changed");
   };
   try {
-    stable();
+    if (git(cwd, ["rev-parse", "HEAD"]) !== head) throw new Error("Review checkout changed");
+    baseline = git(cwd, ["status", "--porcelain"]);
     const inputs = o.reviews.map(r => {
       const context = r.evidence ? evidence(dir, r.evidence.context, 32000).toString("utf8") : "";
       const images = r.evidence?.images?.map(name => {
