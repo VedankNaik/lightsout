@@ -92,4 +92,15 @@ describe("mutationRun", () => {
       expect(existsSync(dir)).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  it("still returns the result when the temporary folder cannot be removed", () => {
+    const { dir, base } = repo();
+    let tried = "";
+    try {
+      const r = mutationRun({ worktree: dir, base, setup: [], sealedCommand: "node src/weak.always.js", sealedPaths: [], cap: 2, removeDir: (d) => { tried = d; throw new Error("EPERM"); } });
+      expect(r).toMatchObject({ planted: 2, cutShort: false });
+      expect(tried).toContain("lightsout-mutate-");
+      rmSync(tried, { recursive: true, force: true });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });
