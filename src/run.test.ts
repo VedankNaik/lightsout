@@ -1294,3 +1294,22 @@ test("build: a failed resumed call keeps the reply and session, so a retry resum
   expect(seen[0].resume).toBe("s1");
   expect(seen[0].prompt).toContain("use sqlite");
 });
+
+test("verify: a repair round that commits an LF file as CRLF delivers it with LF", () => {
+  const s = setup({ agentText: result() });
+  writeFileSync(join(s.repo, "f.txt"), "one\ntwo\n");
+  git(s.repo, ["add", "-A"]);
+  git(s.repo, ["commit", "-q", "-m", "add f"]);
+  s.deps.gate = (o) => { o.repair("fix", "s1"); return { ok: true, output: "gate output", costUsd: 0, reason: "" }; };
+  const first = s.deps.agent;
+  s.deps.agent = (opts) => {
+    if (!opts.resume) return first(opts);
+    writeFileSync(join(opts.cwd, "f.txt"), "one\r\ntwo\r\nthree\r\n");
+    git(opts.cwd, ["add", "-A"]);
+    git(opts.cwd, ["commit", "-q", "-m", "repair"]);
+    return agentRun(result());
+  };
+  const rec = start("t", s.target, "Add a thing", s.home, s.deps);
+  advance(rec, s.target, s.home, s.deps);
+  expect(git(s.repo, ["show", `${rec.branch}:f.txt`])).toBe("one\ntwo\nthree"); // git() trims the final newline
+});
