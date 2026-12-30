@@ -52,6 +52,7 @@ function setup(o: { agentText: string; gateOk?: boolean; commit?: boolean; deliv
     load: (intake, ref, cwd) => (intake === "github" ? { id: `issue-${ref}`, title: `Issue ${ref}`, body: `# Issue ${ref}`, source: `github:${ref}` } : loadTask(intake, ref, cwd)),
     issues: () => [],
     issueState: () => "CLOSED",
+    blockers: () => [],
   };
   const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, hold: [], notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as Target;
   return { repo, home, deps, target, posts };
