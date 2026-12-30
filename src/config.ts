@@ -34,6 +34,9 @@ export const Target = z.object({
   sealed: z.object({ run: z.string(), instructions: z.string().optional(), mutants: z.number().int().min(0).default(10) }).optional(),
   // Merge the PR itself when sealed tests passed (ADR 0012). GitHub only; Azure PRs stay drafts.
   merge: z.boolean().default(false),
+  // Merge a PR that reports no checks at all (a repo without CI). Off by default: no checks may mean CI has not started.
+  // Typed optional so hand-built Targets in tests still typecheck; parsing always yields a boolean.
+  allowNoChecks: z.boolean().default(false) as unknown as z.ZodOptional<z.ZodBoolean>,
   // Repo-relative paths whose change holds the merge (ADR 0012); a trailing "/" means everything under that folder. Read from this Target file, never from the worktree.
   hold: z.array(z.string()).default([]),
   // ADR 0006: a shell command line for the private check, run in the fresh checkout after the Gate and sealed tests. Read from this Target file, never from the worktree.

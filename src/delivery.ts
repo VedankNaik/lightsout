@@ -30,9 +30,66 @@ export const azurePrUrl = (json: string): string => {
 /** The `gh` calls that ready and merge a PR; the merge is refused if the branch no longer holds `sha`. */
 export const mergeArgs = (url: string, sha: string): string[][] => [["pr", "ready", url], ["pr", "merge", url, "--merge", "--delete-branch", "--match-head-commit", sha]];
 
-/** Mark a draft GitHub PR ready and merge it (only at commit `sha`), deleting the branch. Throws on failure. */
+/** Mark a draft GitHub PR ready (a no-op when it already is). Throws on failure. */
+export function readyPr(repo: string, url: string): void {
+  execFileSync("gh", mergeArgs(url, "")[0], { cwd: repo, encoding: "utf8", stdio: "pipe" });
+}
+
+/** Merge a ready GitHub PR (only at commit `sha`), deleting the branch. Throws on failure. */
 export function mergePr(repo: string, url: string, sha: string): void {
-  for (const args of mergeArgs(url, sha)) execFileSync("gh", args, { cwd: repo, encoding: "utf8", stdio: "pipe" });
+  execFileSync("gh", mergeArgs(url, sha)[1], { cwd: repo, encoding: "utf8", stdio: "pipe" });
+}
+
+/** What a PR's checks say: `none` = none reported (CI may not have started), `unknown` = this host's checks can't be read. */
+export type ChecksState = { state: "pass" | "fail" | "pending" | "none" | "unknown"; detail?: string };
+
+const BUCKETS: Record<string, string> = { pass: "pass", success: "pass", skipping: "skipping", skipped: "skipping", neutral: "skipping", fail: "fail", failure: "fail", error: "fail", cancel: "cancel", cancelled: "cancel", timed_out: "fail", pending: "pending", queued: "pending", in_progress: "pending", waiting: "pending", expected: "pending" };
+
+/** Fold the check buckets of `gh pr checks --json name,bucket` into one state. */
+export function classifyChecks(checks: { name?: string; bucket?: string; state?: string }[]): ChecksState {
+  if (!checks.length) return { state: "none" };
+  const b = (c: { bucket?: string; state?: string }) => BUCKETS[String(c.bucket ?? c.state ?? "").toLowerCase()] ?? "?";
+  const bad = checks.filter((c) => b(c) === "fail" || b(c) === "cancel");
+  if (bad.length) return { state: "fail", detail: bad.map((c) => c.name ?? "?").join(", ") };
+  const wait = checks.filter((c) => b(c) === "pending");
+  if (wait.length) return { state: "pending", detail: wait.map((c) => c.name ?? "?").join(", ") };
+  if (checks.every((c) => b(c) === "pass" || b(c) === "skipping")) return { state: "pass" };
+  return { state: "unknown", detail: `unrecognised check result: ${checks.map((c) => c.bucket ?? c.state).join(", ")}` };
+}
+
+/** Parse `gh pr checks` output: JSON, or the tab-separated table (name, result, ...). Undefined when neither. */
+function parseChecks(out: string): { name?: string; bucket?: string; state?: string }[] | undefined {
+  const t = out.trim();
+  if (!t) return [];
+  if (t.startsWith("[")) {
+    try {
+      return JSON.parse(t);
+    } catch {
+      return undefined;
+    }
+  }
+  const rows = t.split(/\r?\n/).map((l) => l.split("\t"));
+  return rows.every((r) => r.length >= 2 && BUCKETS[r[1].trim().toLowerCase()]) ? rows.map((r) => ({ name: r[0], bucket: r[1].trim() })) : undefined;
+}
+
+/** The PR's check results. Only GitHub is read; any other host, or a read that fails, is `unknown` so it never auto-merges. */
+export function prChecks(repo: string, url: string): ChecksState {
+  if (isAzureRemote(url)) return { state: "unknown", detail: "checks of this code host cannot be read" };
+  let out: string;
+  let stderr = "";
+  try {
+    out = String(execFileSync("gh", ["pr", "checks", url, "--json", "name,bucket,state"], { cwd: repo, encoding: "utf8", stdio: "pipe" }) ?? "");
+  } catch (e) {
+    // `gh pr checks` exits non-zero for failing (1) and pending (8) checks but still prints its result.
+    const err = e as { stdout?: string; stderr?: string };
+    out = String(err.stdout ?? "");
+    stderr = String(err.stderr ?? "");
+    if (/no checks reported/i.test(stderr + out)) return { state: "none" };
+    if (!out.trim()) return { state: "unknown", detail: (stderr || (e as Error).message || "could not read the checks").trim().slice(0, 200) };
+  }
+  const parsed = parseChecks(out);
+  if (!parsed) return { state: "unknown", detail: (stderr || out).trim().slice(0, 200) || "could not read the checks" };
+  return classifyChecks(parsed);
 }
 
 /** Push the branch (`branch`, `pr`) and open a draft PR (`pr`). Returns the PR URL, if any; throws on failure. */

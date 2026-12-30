@@ -34,7 +34,7 @@ Optionally put environment variables in a `.env` at the repo root. `pnpm typeche
 
 ## Auto-merge
 
-With `"merge": true` on a Target, a Task that has sealed tests which passed gets its draft PR marked ready and merged by lightsout ([ADR 0012](docs/adr/0012-auto-merge-after-sealed-tests.md)). Any other Task stays a draft PR. A failed merge leaves the Task `done` with the PR open and `mergeError` on its record. Azure Repos Targets are not merged yet: their PR stays a draft even with `merge: true`.
+With `"merge": true` on a Target, a Task that has sealed tests which passed gets its draft PR marked ready and merged by lightsout ([ADR 0012](docs/adr/0012-auto-merge-after-sealed-tests.md)). Any other Task stays a draft PR. After marking the PR ready, lightsout merges only when the PR's checks pass. Pending checks (or none reported yet) are looked at again each `watch` round, for up to 60 minutes after delivery, without holding up other Tasks; `watch --until-idle` does not exit while one waits. Failing checks, a timeout, or a host whose checks can't be read leave the Task `done` with the PR open and `mergeError` on its record. A PR with no checks at all merges only when the Target sets `"allowNoChecks": true`. A failed merge likewise leaves the Task `done` with the PR open and `mergeError`. Azure Repos Targets are not merged yet: their PR stays a draft even with `merge: true`.
 
 A Target can also list `"hold": ["src/hold.ts", "src/gate/"]`: repo-relative paths whose change (add, edit or delete) holds the merge as `touches safety-critical files: <paths>`. An entry ending in `/` matches everything under that folder; there are no globs. The list is read from the Target file, never from the Task's worktree. A held PR stays a draft with `mergeHeld` set.
 
