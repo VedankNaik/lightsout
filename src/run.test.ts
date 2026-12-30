@@ -351,7 +351,7 @@ test("retry: from build with a now-valid saved result skips the agent", () => {
   const rec = start("t", s.target, "Add a thing", s.home, s.deps);
   advance(rec, s.target, s.home, s.deps);
   expect(loadTaskRecord("t", rec.runId, s.home).state).toBe("stopped");
-  writeFileSync(join(rec.runDir, "agent.json"), JSON.stringify({ result: result() }));
+  writeFileSync(join(rec.runDir, "agent.json"), JSON.stringify({ is_error: false, result: "Done.", structured_output: JSON.parse(result()) }));
   s.deps.agent = () => {
     throw new Error("agent must not run");
   };

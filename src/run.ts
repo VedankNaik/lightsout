@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { runAgent, type AgentRun } from "./agent.ts";
+import { readOutput, runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
 import { tidyFiles } from "./tidy.ts";
@@ -377,7 +377,7 @@ export function retry(rec: TaskRecord, target: Target, home = join(homedir(), ".
   setState(rec, from, o, { reason: undefined, retriedAfter: rec.reason, resultStale: from === "verify" && rec.repairedResult ? true : undefined });
   if (from === "build") {
     try {
-      const parsed = parseResult((JSON.parse(readFileSync(join(rec.runDir, "agent.json"), "utf8")) as { result?: string }).result);
+      const parsed = parseResult(readOutput(readFileSync(join(rec.runDir, "agent.json"), "utf8")).text);
       if (parsed.result && !parsed.result.question) {
         writeFileSync(join(rec.runDir, "assumptions.json"), JSON.stringify(parsed.result.assumptions, null, 2));
         setState(rec, "verify", o, { summary: parsed.result.summary, assumptions: parsed.result.assumptions });
