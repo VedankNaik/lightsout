@@ -16,7 +16,7 @@ import { appendActivity } from "./activity.ts";
 import { ping, pingText } from "./notify.ts";
 import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
 import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
-import { fetchBase, mergeBase, refSha, unresolvedAfterRepair } from "./sync.ts";
+import { fetchBase, mergeBase, msg, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 import { reviewRevision } from "./review.ts";
 import { openBlockers, type Task } from "./intake.ts";
@@ -240,7 +240,7 @@ function setState(rec: TaskRecord, state: State, o: { home: string; target: Targ
     try {
       rec.statusCommentId = o.deps.post(o.target.path, rec.task.source, statusComment(state, rec), rec.statusCommentId) ?? rec.statusCommentId;
     } catch (e) {
-      rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+      rec.commentError = msg(e);
     }
   }
   if (!rec.bench) sendPing(rec, state, o);
@@ -475,7 +475,7 @@ export function watchRound(targetName: string, target: Target, home = join(homed
           try {
             deps.post(target.path, rec.task.source, noteComment(t));
           } catch (e) {
-            rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+            rec.commentError = msg(e);
             saveTask(rec, home);
           }
         };
@@ -642,7 +642,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       try {
         deps.post(target.path, rec.task.source, planComment(plan));
       } catch (e) {
-        rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+        rec.commentError = msg(e);
         saveTask(rec, home);
       }
       outcome = "waiting";
@@ -684,7 +684,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         try {
           deps.post(target.path, rec.task.source, questionComment(q));
         } catch (e) {
-          rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+          rec.commentError = msg(e);
           saveTask(rec, home);
         }
         outcome = "waiting";
@@ -821,8 +821,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           log(home, rec, `ship: delivered ${rec.pr ?? rec.branch}`);
         }
       } catch (e) {
-        const err = e as { stderr?: string; message: string };
-        outcome = stop(`delivery failed: ${(err.stderr || err.message).trim()}`);
+        outcome = stop(`delivery failed: ${msg(e)}`);
         continue;
       }
       const canMerge = target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);
@@ -836,7 +835,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           // ADR 0016: an agent reviews a hold from the files only, never one from the sync, and never a change to CI or agent instructions.
           if (!syncHold && reason && !humanOnlyFiles(files).length) reviewable = { reason, diff: git(worktree, ["diff", `${rec.syncedBase ?? base}..${rec.head!}`]) };
         } catch (e) {
-          rec.mergeHeld = `could not list the changed files: ${((e as { stderr?: string }).stderr || (e as Error).message).trim()}`;
+          rec.mergeHeld = `could not list the changed files: ${msg(e)}`;
         }
       }
       if (canMerge && reviewable && rec.mergeHeld) {
@@ -848,7 +847,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
             deps.post(target.path, `github:${num}`, text);
             return true;
           } catch (e) {
-            rec.commentError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+            rec.commentError = msg(e);
             return false;
           }
         };
@@ -870,7 +869,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           rec.merged = true;
           log(home, rec, "ship: merged");
         } catch (e) {
-          rec.mergeError = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+          rec.mergeError = msg(e);
         }
       }
       setState(rec, "done", o);

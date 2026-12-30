@@ -2,7 +2,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { git, gitOk } from "./git.ts";
 
-const msg = (e: unknown) => ((e as { stderr?: string }).stderr || (e as Error).message).trim();
+export const msg = (e: unknown): string => {
+  const { stderr, message } = e as { stderr?: string; message: string };
+  return (stderr || message).trim();
+};
 
 /** Fetch origin so the base ref is current. Returns "" (also with no origin, where the local base is the base) or the error. Writes nothing to .git/config. */
 export function fetchBase(cwd: string): string {
