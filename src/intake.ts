@@ -101,8 +101,21 @@ export function openBlockers(cwd: string, n: number): number[] {
   return z.array(z.array(dependency)).parse(JSON.parse(out)).flat().filter(d => d.state === "open").map(d => d.number);
 }
 
-/** The issue numbers named by `Blocked by #a, #b` lines in a body. */
-export const blockersOf = (body: string): number[] => [...body.matchAll(/blocked by\s+((?:#\d+(?:\s*,\s*)?)+)/gi)].flatMap((m) => [...m[1].matchAll(/\d+/g)].map((x) => Number(x[0])));
+/**
+ * The issue numbers a ticket text names as blockers: `Blocked by #1, #2`, `Blocked by #1 and #2`, `Blocked by: #1`,
+ * and list items under a `## Blocked by` heading (the list ends at the next heading).
+ */
+export function blockersOf(body: string): number[] {
+  const found: number[] = [];
+  const nums = (t: string) => { for (const x of t.matchAll(/#(\d+)/g)) found.push(Number(x[1])); };
+  for (const m of body.matchAll(/blocked by\s*:?\s*(#\d+(?:\s*(?:,\s*(?:and\s+)?|&|\band\b)\s*#\d+)*)/gi)) nums(m[1]);
+  let inSection = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (/^\s{0,3}#{1,6}\s/.test(line)) inSection = /^\s{0,3}#{1,6}\s+blocked by\s*:?\s*#*\s*$/i.test(line);
+    else if (inSection && /^\s*(?:[-*+]|\d+[.)])\s/.test(line)) nums(line);
+  }
+  return [...new Set(found)];
+}
 
 /** The issue number of a github Task, if it is one. */
 export const issueOf = (task: Task): string | undefined => /^github:(\d+)$/.exec(task.source)?.[1];

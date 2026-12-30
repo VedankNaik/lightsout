@@ -393,12 +393,21 @@ function runSealed(home: string, rec: TaskRecord, target: Target, worktree: stri
 }
 
 function checkIssue(target: Target, task: Task, deps: Deps) {
-  if (!target.github) return;
   const n = Number(issueOf(task));
-  if (!n || (target.github.issues && !target.github.issues.includes(n))) throw new Error(`Issue #${n} is not allowed for this target`);
-  const blocked = (deps.blockers ?? openBlockers)(target.path, n);
-  const text = blockersOf(task.body).filter(i => deps.issueState(target.path, i) !== "CLOSED");
-  if (blocked.length || text.length) throw new Error(`Issue #${n} blocked by ${[...new Set([...blocked,...text])].map(i => "#"+i).join(", ")}`);
+  if (target.github) {
+    if (!n || (target.github.issues && !target.github.issues.includes(n))) throw new Error(`Issue #${n} is not allowed for this target`);
+  } else if (!n) return;
+  const open = openBlockersOf(target, task.body, n, deps);
+  if (open.length) throw new Error(`Issue #${n} blocked by ${open.map(i => "#"+i).join(", ")}`);
+}
+
+/** Native dependency links of an issue. Kept behind one function so ticket providers can take it over (#171). */
+const nativeBlockers = (target: Target, n: number, deps: Deps): number[] => (deps.blockers ?? openBlockers)(target.path, n);
+
+/** The open blockers of an issue: native dependency links and the ones named in its text. */
+function openBlockersOf(target: Target, body: string, n: number, deps: Deps): number[] {
+  const text = blockersOf(body).filter(i => deps.issueState(target.path, i) !== "CLOSED");
+  return [...new Set([...nativeBlockers(target, n, deps), ...text])];
 }
 
 /** How long after delivery a PR's checks may take before the merge is given up. */
@@ -622,7 +631,7 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps, ro
     for (const issue of deps.issues(target.path, target.pickup!).sort((a, b) => a.number - b.number)) {
       if (picked.length >= room) break;
       try {
-        if (seen.has(`github:${issue.number}`) || blockersOf(issue.body).some((n) => deps.issueState(target.path, n) !== "CLOSED")) continue;
+        if (seen.has(`github:${issue.number}`) || openBlockersOf(target, issue.body, issue.number, deps).length) continue;
         if (target.github?.issues && !target.github.issues.includes(issue.number)) continue;
         const next = start(targetName, target, String(issue.number), home, deps);
         picked.push(issue.number);
