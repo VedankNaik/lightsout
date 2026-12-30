@@ -65,12 +65,12 @@ Return JSON with verdict and notes. Aim for 1200 characters of notes. The hard l
       const decision = result.parse(JSON.parse(a.text ?? ""));
       stable();
       const report = `### ${r.name}\n\n${decision.notes}`;
-      if (decision.verdict !== "approve") return { kind: decision.verdict === "repair" ? "repair" : "refused", last: report };
+      if (decision.verdict !== "approve") return { kind: decision.verdict === "repair" ? "repair" : "refused", last: report, source: "review" };
       reports.push(report);
     }
     rec.review = { head, base, notes: `## Automated review of ${head}\n\n${reports.join("\n\n")}\n\n` };
     return { kind: "accepted" };
   } catch (e) {
-    return { kind: "refused", last: "Review unavailable: " + (e as Error).message.slice(0, 1500) };
+    return { kind: "refused", last: "Review unavailable: " + (e as Error).message.slice(0, 1500), source: "review" };
   }
 }

@@ -12,7 +12,9 @@ export function strayFiles(cwd: string): string[] {
   ).filter(Boolean).filter((p, i, a) => a.indexOf(p) === i);
 }
 
-export type PrivateVerdict = { kind: "accepted" } | { kind: "repair" | "refused"; last: string };
+/** Who gave the verdict; absent means the private check. */
+export type VerdictSource = "private check" | "review";
+export type PrivateVerdict = { kind: "accepted" } | { kind: "repair" | "refused"; last: string; source?: VerdictSource };
 const PRIVATE_CHECK_TIMEOUT_MS = 30 * 60_000;
 // The check's own last output line; the "$ command" header counts only when it printed nothing.
 const lastLine = (output: string, command: string) => {
@@ -87,8 +89,11 @@ ${missing.length ? `Ignored or untracked files in your worktree that are not in 
 
 export const freshStopReason = (missing: string[]) => `the Gate or sealed tests fail in a fresh checkout of the commit${missing.length ? `; files in the worktree but not in the commit: ${missing.slice(0, 20).join(", ")}${missing.length > 20 ? ", …" : ""}` : ""}`;
 
-export const privateRepairPrompt = (output: string) => `lightsout ran the Gate and sealed tests in a fresh checkout of your committed HEAD and they passed. Then lightsout's private check, a program you can't see, asked for a repair. Its output is below. Fix what it names, commit, and end with the same JSON result as before.
+export const privateRepairPrompt = (output: string, source: VerdictSource = "private check") => `lightsout ran the Gate and sealed tests in a fresh checkout of your committed HEAD and they passed. Then ${source === "review" ? "lightsout's automated review, made by reviewer agents, asked for a repair" : "lightsout's private check, a program you can't see, asked for a repair"}. Its output is below. Fix what it names, commit, and end with the same JSON result as before.
 
 ${output.slice(-20_000)}`;
 
-export const privateStopReason = (v: { kind: "repair" | "refused"; last: string }) => v.kind === "refused" ? `private check refused: ${v.last}` : `private check still asks for a repair after the repair round: ${v.last}`;
+export const privateStopReason = (v: { kind: "repair" | "refused"; last: string; source?: VerdictSource }) => {
+  const source = v.source ?? "private check";
+  return v.kind === "refused" ? `${source} refused: ${v.last}` : `${source} still asks for a repair after the repair round: ${v.last}`;
+};
