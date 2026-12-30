@@ -51,7 +51,8 @@ export function classifyChecks(checks: { name?: string; bucket?: string; state?:
   const b = (c: { bucket?: string; state?: string }) => BUCKETS[String(c.bucket ?? c.state ?? "").toLowerCase()] ?? "?";
   const bad = checks.filter((c) => b(c) === "fail" || b(c) === "cancel");
   if (bad.length) return { state: "fail", detail: bad.map((c) => c.name ?? "?").join(", ") };
-  if (checks.some((c) => b(c) === "pending")) return { state: "pending" };
+  const wait = checks.filter((c) => b(c) === "pending");
+  if (wait.length) return { state: "pending", detail: wait.map((c) => c.name ?? "?").join(", ") };
   if (checks.every((c) => b(c) === "pass" || b(c) === "skipping")) return { state: "pass" };
   return { state: "unknown", detail: `unrecognised check result: ${checks.map((c) => c.bucket ?? c.state).join(", ")}` };
 }

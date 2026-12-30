@@ -28,7 +28,7 @@ const after = (d: Date, min: number) => new Date(d.getTime() + min * 60_000);
 test("classifyChecks folds buckets", () => {
   expect(classifyChecks([])).toEqual({ state: "none" });
   expect(classifyChecks([{ bucket: "pass" }, { bucket: "skipping" }])).toEqual({ state: "pass" });
-  expect(classifyChecks([{ bucket: "pass" }, { bucket: "pending" }])).toEqual({ state: "pending" });
+  expect(classifyChecks([{ bucket: "pass" }, { bucket: "pending" }])).toEqual({ state: "pending", detail: "?" });
   expect(classifyChecks([{ name: "ci", bucket: "fail" }, { bucket: "pending" }])).toEqual({ state: "fail", detail: "ci" });
 });
 

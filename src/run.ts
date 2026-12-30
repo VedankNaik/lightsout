@@ -424,7 +424,7 @@ export function settleMerge(rec: TaskRecord, target: Target, home: string, deps:
     if (c.state === "fail") return stop(`checks failed${c.detail ? `: ${c.detail}` : ""}`);
     if (c.state === "unknown") return stop(`checks cannot be read, so the PR is not auto-merged${c.detail ? `: ${c.detail}` : ""}`);
     if (c.state === "pending" || (c.state === "none" && !target.allowNoChecks)) {
-      if (late) return stop(c.state === "none" ? `no checks reported within ${CHECKS_LIMIT_MINUTES} minutes (set allowNoChecks to merge without CI)` : `checks still pending after ${CHECKS_LIMIT_MINUTES} minutes`);
+      if (late) return stop(c.state === "none" ? `no checks reported within ${CHECKS_LIMIT_MINUTES} minutes (set allowNoChecks to merge without CI)` : `checks still pending after ${CHECKS_LIMIT_MINUTES} minutes${c.detail ? `: ${c.detail}` : ""}`);
       rec.mergePending = { since: rec.mergePending!.since, note: c.state === "none" ? "no checks reported yet" : "checks pending" };
       rec.mergeError = undefined;
       return;
