@@ -4,11 +4,29 @@ import { tidyFiles } from "./tidy.ts";
 import { agentEnv } from "./git.ts";
 
 /** Runs shell commands in cwd, stopping at the first failure. `status` is the exit code of the failing (or last) command; null when it was killed or never started. */
+const WATCHDOG_TIMEOUT_STATUS = 197;
+const WATCHDOG = `
+const { spawn, spawnSync } = require("node:child_process");
+const win = process.platform === "win32";
+const c = spawn(process.env.LIGHTSOUT_CMD, { shell: true, stdio: "inherit", detached: !win });
+let late = false;
+const kill = () => { if (win) spawnSync("taskkill", ["/pid", String(c.pid), "/T", "/F"]); else { try { process.kill(-c.pid, "SIGKILL"); } catch {} } };
+const t = setTimeout(() => { late = true; kill(); process.exit(${197}); }, Number(process.env.LIGHTSOUT_MS));
+c.on("error", () => process.exit(1));
+c.on("exit", (code, sig) => { clearTimeout(t); process.exit(code === null ? (sig ? 1 : 0) : code); });
+`;
+
 export function runCommands(cwd: string, commands: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): { ok: boolean; output: string; status: number | null } {
   let output = "";
   let status: number | null = 0;
   for (const command of commands) {
-    const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: opts.env ? { ...agentEnv, ...opts.env } : agentEnv, maxBuffer: 64 * 1024 * 1024, timeout: opts.timeoutMs });
+    const env = opts.env ? { ...agentEnv, ...opts.env } : agentEnv;
+    // With a time limit the command runs under a watchdog that kills the whole process tree, not just the shell:
+    // a hung grandchild would otherwise keep holding the working folder (EPERM on Windows when it is removed).
+    const r = opts.timeoutMs === undefined
+      ? spawnSync(command, { cwd, shell: true, encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 })
+      : spawnSync(process.execPath, ["-e", WATCHDOG], { cwd, encoding: "utf8", env: { ...env, LIGHTSOUT_CMD: command, LIGHTSOUT_MS: String(Math.max(1, Math.ceil(opts.timeoutMs))) }, maxBuffer: 64 * 1024 * 1024, timeout: Math.max(1, opts.timeoutMs) + 10_000 });
+    if (opts.timeoutMs !== undefined && r.status === WATCHDOG_TIMEOUT_STATUS) (r as { error?: Error }).error = new Error("timed out");
     output += `$ ${command}\n${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `${r.error.message}\n` : ""}`;
     status = r.error ? null : r.status;
     if (r.status !== 0) return { ok: false, output, status };
