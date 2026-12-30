@@ -326,6 +326,62 @@ function syncWithBase(home: string, rec: TaskRecord, target: Target, worktree: s
   return { reason: "", rounds };
 }
 
+/**
+ * Copy the sealed tests in, check their hashes, run them, and take them out again so a repair round can't edit them.
+ * A failing run starts repair rounds (counted against caps.repairRounds). Returns the reason to stop, or "".
+ */
+function runSealed(home: string, rec: TaskRecord, target: Target, worktree: string, runDir: string, base: string, deps: Deps, agentOpts: Parameters<Deps["agent"]>[0], keepResult: (a: AgentRun) => AgentRun, commitLeft: () => void): string {
+  const files = rec.sealed!.map((f) => f.path);
+  // Only what check() copied in is removed, never a file that was there before.
+  let copied: string[] = [];
+  const check = () => {
+    copied = [];
+    for (const f of rec.sealed!) {
+      const dest = join(worktree, f.path);
+      // A builder file at a sealed path is renamed and kept (x.sealed.test.ts -> x.builder.test.ts, then x.builder-2.test.ts).
+      if (existsSync(dest) && createHash("sha256").update(readFileSync(dest)).digest("hex") === f.sha256) {
+        // A leftover copy of the sealed test (a verify that was stopped before its cleanup): drop it, don't keep it as the builder's.
+        if (git(worktree, ["ls-files", "--", f.path]).trim()) {
+          git(worktree, ["rm", "-q", "-f", "--", f.path]);
+          git(worktree, ["commit", "-q", "-m", `chore: remove a leftover copy of a sealed test\n\nlightsout run ${rec.runId}`, "--", f.path]);
+        } else rmSync(dest, { force: true });
+      } else if (existsSync(dest)) {
+        const to = builderName(f.path, (p) => existsSync(join(worktree, p)) || rec.sealed!.some((s) => s.path === p));
+        renameSync(dest, join(worktree, to));
+        git(worktree, ["add", "-A", "--", f.path, to]);
+        git(worktree, ["commit", "-q", "-m", `chore: rename the build's file at a sealed test's path\n\nlightsout run ${rec.runId}`, "--", f.path, to]);
+        rec.renamedFiles = [...(rec.renamedFiles ?? []), { from: f.path, to }];
+        saveTask(rec, home);
+      }
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(join(runDir, "sealed", f.path), dest);
+      copied.push(f.path);
+      if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
+    }
+    const run = runCommands(worktree, [target.sealed!.run.replaceAll("{files}", files.map((f) => `"${f}"`).join(" "))]);
+    writeFileSync(join(runDir, "sealed.log"), run.output);
+    return { ...run, reason: "" };
+  };
+  const remove = () => copied.forEach((f) => rmSync(join(worktree, f), { force: true }));
+  let sealedRun = check();
+  remove();
+  for (let round = 1; !sealedRun.ok && !sealedRun.reason; round++) {
+    if (round > target.caps.repairRounds || !rec.sessionId) { sealedRun.reason = "sealed tests still failing after the repair rounds"; break; }
+    const prompt = `lightsout ran sealed acceptance tests after you finished and they failed. You can't see the tests; fix the code so they pass. Files named \`*.sealed.*\` are reserved for lightsout's sealed tests: never create, edit or delete one. Commit, and end with the same JSON result as before.\n\n${sealedRun.output.slice(-20_000)}`;
+    const a = keepResult(deps.agent({ ...agentOpts, prompt, resume: rec.sessionId, jsonSchema: resultJsonSchema }));
+    if (!a.ok) { sealedRun.reason = `sealed repair round ${round}: ${a.reason}`; break; }
+    rec.sessionId = a.sessionId ?? rec.sessionId;
+    commitLeft();
+    const g = deps.gate({ cwd: worktree, base, gate: target.gate, rounds: 0, sessionId: rec.sessionId, repair: () => a });
+    writeFileSync(join(runDir, "gate.log"), g.output);
+    if (!g.ok) { sealedRun.reason = g.reason; break; }
+    commitLeft();
+    sealedRun = check();
+    remove();
+  }
+  return sealedRun.ok ? "" : sealedRun.reason;
+}
+
 function checkIssue(target: Target, task: Task, deps: Deps) {
   if (!target.github) return;
   const n = Number(issueOf(task));
@@ -656,56 +712,8 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       if (!gate.ok) { outcome = stop(gate.reason); continue; }
       commitLeft();
       if (target.sealed && rec.sealed?.length) {
-        const files = rec.sealed.map((f) => f.path);
-        // Copy the sealed files in, check hashes, run them, and take them out again so a repair round can't edit them.
-        // Only what check() copied in is removed, never a file that was there before.
-        let copied: string[] = [];
-        const check = () => {
-          copied = [];
-          for (const f of rec.sealed!) {
-            const dest = join(worktree, f.path);
-            // A builder file at a sealed path is renamed and kept (x.sealed.test.ts -> x.builder.test.ts, then x.builder-2.test.ts).
-            if (existsSync(dest) && createHash("sha256").update(readFileSync(dest)).digest("hex") === f.sha256) {
-              // A leftover copy of the sealed test (a verify that was stopped before its cleanup): drop it, don't keep it as the builder's.
-              if (git(worktree, ["ls-files", "--", f.path]).trim()) {
-                git(worktree, ["rm", "-q", "-f", "--", f.path]);
-                git(worktree, ["commit", "-q", "-m", `chore: remove a leftover copy of a sealed test\n\nlightsout run ${rec.runId}`, "--", f.path]);
-              } else rmSync(dest, { force: true });
-            } else if (existsSync(dest)) {
-              const to = builderName(f.path, (p) => existsSync(join(worktree, p)) || rec.sealed!.some((s) => s.path === p));
-              renameSync(dest, join(worktree, to));
-              git(worktree, ["add", "-A", "--", f.path, to]);
-              git(worktree, ["commit", "-q", "-m", `chore: rename the build's file at a sealed test's path\n\nlightsout run ${rec.runId}`, "--", f.path, to]);
-              rec.renamedFiles = [...(rec.renamedFiles ?? []), { from: f.path, to }];
-              saveTask(rec, o.home);
-            }
-            mkdirSync(dirname(dest), { recursive: true });
-            copyFileSync(join(runDir, "sealed", f.path), dest);
-            copied.push(f.path);
-            if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
-          }
-          const run = runCommands(worktree, [target.sealed!.run.replaceAll("{files}", files.map((f) => `"${f}"`).join(" "))]);
-          writeFileSync(join(runDir, "sealed.log"), run.output);
-          return { ...run, reason: "" };
-        };
-        const remove = () => copied.forEach((f) => rmSync(join(worktree, f), { force: true }));
-        let sealedRun = check();
-        remove();
-        for (let round = 1; !sealedRun.ok && !sealedRun.reason; round++) {
-          if (round > target.caps.repairRounds || !rec.sessionId) { sealedRun.reason = "sealed tests still failing after the repair rounds"; break; }
-          const prompt = `lightsout ran sealed acceptance tests after you finished and they failed. You can't see the tests; fix the code so they pass. Files named \`*.sealed.*\` are reserved for lightsout's sealed tests: never create, edit or delete one. Commit, and end with the same JSON result as before.\n\n${sealedRun.output.slice(-20_000)}`;
-          const a = keepResult(deps.agent({ ...agentOpts, prompt, resume: rec.sessionId, jsonSchema: resultJsonSchema }));
-          if (!a.ok) { sealedRun.reason = `sealed repair round ${round}: ${a.reason}`; break; }
-          rec.sessionId = a.sessionId ?? rec.sessionId;
-          commitLeft();
-          const g = deps.gate({ cwd: worktree, base, gate: target.gate, rounds: 0, sessionId: rec.sessionId, repair: () => a });
-          writeFileSync(join(runDir, "gate.log"), g.output);
-          if (!g.ok) { sealedRun.reason = g.reason; break; }
-          commitLeft();
-          sealedRun = check();
-          remove();
-        }
-        if (!sealedRun.ok) { outcome = stop(sealedRun.reason); continue; }
+        const reason = runSealed(home, rec, target, worktree, runDir, base, deps, agentOpts, keepResult, commitLeft);
+        if (reason) { outcome = stop(reason); continue; }
       }
       // ADR 0015: what decides is a run on a fresh checkout of the commit, which no ignored or untracked file can fool.
       const commitSealed = () => {
