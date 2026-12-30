@@ -36,7 +36,7 @@ test("a failing Gate resumes the session with the output, then passes", () => {
     base: "HEAD", cwd, gate, rounds: 2, sessionId: "s1",
     repair: (prompt, id) => { seen.push(id, prompt); fix(); return ok(); },
   });
-  expect(r).toMatchObject({ ok: true, costUsd: 1 });
+  expect(r).toMatchObject({ ok: true });
   expect(seen[0]).toBe("s1");
   expect(seen[1]).toContain("$ node -e");
 });
@@ -46,7 +46,7 @@ test("a Gate that keeps failing stops after the repair rounds", () => {
   let calls = 0;
   const r = gateWithRepairs({ base: "HEAD", cwd: dir, gate: ["node -e \"process.exit(1)\""], rounds: 2, sessionId: "s", repair: () => (calls++, ok()) });
   expect(calls).toBe(2);
-  expect(r).toMatchObject({ ok: false, costUsd: 2 });
+  expect(r).toMatchObject({ ok: false });
 });
 
 test("a failed repair run ends the loop", () => {

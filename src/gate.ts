@@ -50,19 +50,17 @@ export function gateWithRepairs(o: {
   rounds: number;
   sessionId?: string;
   repair: (prompt: string, sessionId: string) => AgentRun;
-}): { ok: boolean; output: string; costUsd: number; reason: string } {
+}): { ok: boolean; output: string; reason: string } {
   let sessionId = o.sessionId;
-  let costUsd = 0;
   tidyFiles(o.cwd, o.base);
   let g = runCommands(o.cwd, o.gate);
   for (let round = 1; !g.ok && round <= o.rounds; round++) {
-    if (!sessionId) return { ...g, costUsd, reason: "Gate failed and the agent has no session to resume" };
+    if (!sessionId) return { ...g, reason: "Gate failed and the agent has no session to resume" };
     const a = o.repair(repairPrompt(g.output), sessionId);
-    costUsd += a.costUsd;
-    if (!a.ok) return { ...g, costUsd, reason: `repair round ${round}: ${a.reason}` };
+    if (!a.ok) return { ...g, reason: `repair round ${round}: ${a.reason}` };
     sessionId = a.sessionId ?? sessionId;
     tidyFiles(o.cwd, o.base);
     g = runCommands(o.cwd, o.gate);
   }
-  return { ...g, costUsd, reason: g.ok ? "" : "Gate still failing after the repair rounds" };
+  return { ...g, reason: g.ok ? "" : "Gate still failing after the repair rounds" };
 }
