@@ -418,8 +418,8 @@ export function settleMerge(rec: TaskRecord, target: Target, home: string, deps:
   try {
     checkIssue(target, rec.task, deps);
     if (target.reviews && (fetchBase(target.path) || refSha(target.path, target.base) !== rec.review?.base)) throw new Error("Base changed after review");
-    deps.ready?.(target.path, rec.pr!);
-    const c = deps.checks ? deps.checks(target.path, rec.pr!) : { state: "pass" as const }; // realDeps always reads them; only a test double leaves `checks` out
+    if (deps.ready || deps.merge === mergePr) (deps.ready ?? readyPr)(target.path, rec.pr!);
+    const c = deps.checks ? deps.checks(target.path, rec.pr!) : deps.merge === mergePr ? prChecks(target.path, rec.pr!) : { state: "pass" as const }; // checks left out: read them for real, unless `merge` is a test double
     const late = now.getTime() - Date.parse(rec.mergePending?.since ?? "") > CHECKS_LIMIT_MINUTES * 60_000;
     if (c.state === "fail") return stop(`checks failed${c.detail ? `: ${c.detail}` : ""}`);
     if (c.state === "unknown") return stop(`checks cannot be read, so the PR is not auto-merged${c.detail ? `: ${c.detail}` : ""}`);
