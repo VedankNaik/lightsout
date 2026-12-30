@@ -2,10 +2,16 @@ import { git, gitOk } from "./git.ts";
 
 const hasRef = (repo: string, ref: string) => gitOk(repo, ["rev-parse", "--verify", "-q", ref]);
 
+/** Fetches origin when there is one and returns origin's base, else the local base; undefined when neither exists. Never creates anything. */
+export function existingBaseRef(repo: string, base: string): string | undefined {
+  if (gitOk(repo, ["remote", "get-url", "origin"])) git(repo, ["fetch", "-q", "origin"]);
+  return [`refs/remotes/origin/${base}`, `refs/heads/${base}`].find((ref) => hasRef(repo, ref));
+}
+
 /** The ref a Task branches from: origin's base, else the local base, else a new empty first commit. */
 export function baseRef(repo: string, base: string): string {
-  if (gitOk(repo, ["remote", "get-url", "origin"])) git(repo, ["fetch", "-q", "origin"]);
-  for (const ref of [`refs/remotes/origin/${base}`, `refs/heads/${base}`]) if (hasRef(repo, ref)) return ref;
+  const found = existingBaseRef(repo, base);
+  if (found) return found;
   if (hasRef(repo, "HEAD")) throw new Error(`base branch ${base} not found in ${repo}`);
   // An empty repo: commit an empty tree onto base without touching the checkout.
   const tree = git(repo, ["mktree"]);
