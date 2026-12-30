@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
+import { tidyFiles } from "./tidy.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { mutationRun, mutationSection } from "./mutate.ts";
 import { freshCheck, freshRepairPrompt, freshStopReason, privateRepairPrompt, privateStopReason } from "./fresh.ts";
@@ -633,6 +634,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         return a;
       };
       const commitLeft = () => {
+        tidyFiles(worktree, base);
         if (git(worktree, ["status", "--porcelain"])) {
           git(worktree, ["add", "-A"]);
           git(worktree, ["commit", "-q", "-m", `chore: commit what the agent left uncommitted\n\nlightsout run ${rec.runId}`]);
@@ -699,6 +701,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const g = deps.gate({ cwd: worktree, base, gate: target.gate, rounds: 0, sessionId: rec.sessionId, repair: () => a });
           writeFileSync(join(runDir, "gate.log"), g.output);
           if (!g.ok) { sealedRun.reason = g.reason; break; }
+          commitLeft();
           sealedRun = check();
           remove();
         }
