@@ -15,14 +15,20 @@ export function appendActivity(home: string, target: string, text: string, now =
   } catch {} // the feed is for watching: a lost line must never stop a Run or lose an agent's result
 }
 
-/** The newest Activity of a Run, from lines written as "<time> <source> <run id> <text>". */
-export function lastActivity(home: string, target: string, runId: string): { at: Date; text: string } | undefined {
+/** A Target's feed split into lines; empty when there is none. Read it once and pass it to `lastActivityIn` for each Run. */
+export function readFeed(home: string, target: string): string[] {
   const file = activityFile(home, target);
-  if (!existsSync(file)) return undefined;
-  const lines = readFileSync(file, "utf8").split("\n");
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
+}
+
+/** The newest Activity of a Run in already-read feed lines, written as "<time> <source> <run id> <text>". */
+export function lastActivityIn(lines: string[], runId: string): { at: Date; text: string } | undefined {
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = lines[i].match(/^(\S+ \S+) \S+ (\S+) (.*)$/);
     if (m && m[2] === runId) return { at: new Date(m[1]), text: m[3] };
   }
   return undefined;
 }
+
+/** The newest Activity of a Run. */
+export const lastActivity = (home: string, target: string, runId: string) => lastActivityIn(readFeed(home, target), runId);
