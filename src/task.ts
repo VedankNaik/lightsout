@@ -58,6 +58,8 @@ const TaskRecord = z.object({
   mergeHeld: z.string().optional(),
   /** The agent review of a held PR (ADR 0016). */
   heldReview: z.object({ verdict: z.enum(["approve", "concerns"]), notes: z.string() }).optional(),
+  /** The merge waits for the PR's checks; `watch` looks again each round until `since` + the time limit. */
+  mergePending: z.object({ since: z.string(), note: z.string().optional() }).optional(),
   /** Why the merge failed; the PR stays open. */
   mergeError: z.string().optional(),
   reason: z.string().optional(),

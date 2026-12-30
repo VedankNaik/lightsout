@@ -4,7 +4,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readOutput, runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
-import { deliver, isAzureRemote, mergePr, prBody } from "./delivery.ts";
+import { deliver, isAzureRemote, mergePr, prBody, prChecks, readyPr } from "./delivery.ts";
 import { tidyFiles } from "./tidy.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { mutationRun, mutationSection } from "./mutate.ts";
@@ -200,8 +200,8 @@ function reviewHeld(rec: TaskRecord, target: Target, home: string, deps: Deps, a
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers };
-const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; ready?: typeof readyPr; checks?: typeof prChecks; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers };
+const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, ready: readyPr, checks: prChecks, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
 
 const inFlight = new Set<Promise<void>>();
 /** Wait for pings still on their way. The CLI calls this once before it exits; the run flow never does. */
@@ -401,6 +401,44 @@ function checkIssue(target: Target, task: Task, deps: Deps) {
   if (blocked.length || text.length) throw new Error(`Issue #${n} blocked by ${[...new Set([...blocked,...text])].map(i => "#"+i).join(", ")}`);
 }
 
+/** How long after delivery a PR's checks may take before the merge is given up. */
+export const CHECKS_LIMIT_MINUTES = 60;
+
+/**
+ * One attempt to merge a delivered PR whose checks may still be running (`rec.mergePending`). Merges when the checks pass;
+ * leaves the PR open with `mergeError` when they fail or take too long; otherwise keeps `mergePending` so `watch` looks again.
+ * The merge is pinned to the delivered commit, and the base is checked again, so a moved branch or base is refused.
+ */
+export function settleMerge(rec: TaskRecord, target: Target, home: string, deps: Deps, now: Date): void {
+  const stop = (why: string) => {
+    rec.mergePending = undefined;
+    rec.mergeError = why;
+    log(home, rec, `ship: not merged: ${why}`);
+  };
+  try {
+    checkIssue(target, rec.task, deps);
+    if (target.reviews && (fetchBase(target.path) || refSha(target.path, target.base) !== rec.review?.base)) throw new Error("Base changed after review");
+    deps.ready?.(target.path, rec.pr!);
+    const c = deps.checks ? deps.checks(target.path, rec.pr!) : { state: "pass" as const }; // realDeps always reads them; only a test double leaves `checks` out
+    const late = now.getTime() - Date.parse(rec.mergePending?.since ?? "") > CHECKS_LIMIT_MINUTES * 60_000;
+    if (c.state === "fail") return stop(`checks failed${c.detail ? `: ${c.detail}` : ""}`);
+    if (c.state === "unknown") return stop(`checks cannot be read, so the PR is not auto-merged${c.detail ? `: ${c.detail}` : ""}`);
+    if (c.state === "pending" || (c.state === "none" && !target.allowNoChecks)) {
+      if (late) return stop(c.state === "none" ? `no checks reported within ${CHECKS_LIMIT_MINUTES} minutes (set allowNoChecks to merge without CI)` : `checks still pending after ${CHECKS_LIMIT_MINUTES} minutes`);
+      rec.mergePending = { since: rec.mergePending!.since, note: c.state === "none" ? "no checks reported yet" : "checks pending" };
+      rec.mergeError = undefined;
+      return;
+    }
+    deps.merge(target.path, rec.pr!, rec.head!);
+    rec.mergePending = undefined;
+    rec.mergeError = undefined;
+    rec.merged = true;
+    log(home, rec, "ship: merged");
+  } catch (e) {
+    stop(msg(e));
+  }
+}
+
 /** Load the Task, make the worktree and save the record in `intake`. */
 export function start(targetName: string, target: Target, ref: string, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
   const task = deps.load(target.intake, ref, target.path);
@@ -519,13 +557,35 @@ export function watchRound(targetName: string, target: Target, home = join(homed
       warn(home, targetName, `${rec.task.source} ${rec.runId} ${(e as Error).message}`);
     }
   }
+  // Delivered PRs waiting for their checks: look again; the round never waits for them.
+  const settled: string[] = [];
+  const stillPending: string[] = [];
+  for (const rec of listTasks(targetName, home)) {
+    if (rec.state !== "done" || !rec.mergePending || !rec.pr || !rec.head) continue;
+    try {
+      settleMerge(rec, target, home, deps, now);
+      saveTask(rec, home);
+      if (rec.mergePending) stillPending.push(rec.runId);
+      else settled.push(rec.runId);
+      if (rec.merged && !rec.bench && /^(github|azure-boards):/.test(rec.task.source)) {
+        try {
+          rec.statusCommentId = deps.post(target.path, rec.task.source, statusComment("done", rec), rec.statusCommentId) ?? rec.statusCommentId;
+        } catch (e) {
+          rec.commentError = msg(e);
+        }
+        saveTask(rec, home);
+      }
+    } catch (e) {
+      warn(home, targetName, `${rec.task.source} ${rec.runId} ${(e as Error).message}`);
+    }
+  }
   const started: string[] = [];
   const picked = target.pickup && room > 0 ? pickUp(targetName, target, home, deps, room, started) : [];
   // Idle: nothing happened, and no waiting question could still time out (a high-risk one is final once its note is posted).
   const mayTimeOut = waiting.some((r) => r.state === "waiting" && r.waitingFor?.kind === "question" && ((r.waitingFor.risk === "low" && r.waitingFor.default) || !r.blockedPosted));
-  const summary = `waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
+  const summary = `waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${settled.length || stillPending.length ? `, merge checks: settled ${settled.join(" ") || "none"}, pending ${stillPending.join(" ") || "none"}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
   appendActivity(home, targetName, `watch: ${summary}`, now);
-  return { line: `[${now.toTimeString().slice(0, 8)}] ${summary}`, idle: !resumed.length && !retried.length && !picked.length && !mayTimeOut, started };
+  return { line: `[${now.toTimeString().slice(0, 8)}] ${summary}`, idle: !resumed.length && !retried.length && !picked.length && !mayTimeOut && !settled.length && !stillPending.length, started };
 }
 
 /** Whether a Task that `watch` started can still move on without a person: it is mid-run, stopped with an automatic retry to come, or waiting on a question that times out into its default. */
@@ -862,15 +922,8 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       if (outcome === "committed") removed = removeWorktree(target.path, worktree);
       // Merge only with sealed tests that passed in verify (else the Task would not be here); after the worktree is gone, so --delete-branch can drop the local branch. Azure PRs stay drafts.
       if (canMerge && !rec.mergeHeld) {
-        try {
-          checkIssue(target,rec.task,deps);
-          if (target.reviews && (fetchBase(target.path) || refSha(target.path,base) !== rec.review?.base)) throw new Error("Base changed after review");
-          deps.merge(target.path, rec.pr!, rec.head!);
-          rec.merged = true;
-          log(home, rec, "ship: merged");
-        } catch (e) {
-          rec.mergeError = msg(e);
-        }
+        rec.mergePending = { since: new Date().toISOString() };
+        settleMerge(rec, target, home, deps, new Date());
       }
       setState(rec, "done", o);
     } else {
