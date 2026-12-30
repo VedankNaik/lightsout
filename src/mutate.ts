@@ -15,6 +15,8 @@ const TOKEN = /===|!==|==|!=|<=|>=|&&|\|\||\btrue\b|\bfalse\b|(?<![<>=-])>(?![>=
 
 /** Test files and lines that carry no code are never mutated. */
 export const isTestPath = (p: string) => /\.(test|spec)\./.test(p) || /(^|\/)tests?\//.test(p);
+/** Documentation and plain data files: no test can catch a bug planted there. */
+export const isNonCodePath = (p: string) => /\.(md|markdown|mdx|txt|rst|adoc|json|jsonc|json5|ya?ml|toml|lock|lockb|csv|tsv|ini|cfg|env)$/i.test(p) || /(^|\/)(package-lock\.json|LICENSE|CHANGELOG|README)$/i.test(p);
 export const isCommentLine = (text: string) => /^(\/\/|#|\*)/.test(text.trim());
 
 /** Every single-edit bug that one line allows, left to right. */
@@ -74,10 +76,10 @@ export function mutationRun(o: {
     git(o.worktree, ["worktree", "add", "-q", "--detach", path, "HEAD"]);
     if (!runCommands(path, o.setup).ok) return undefined;
     const sealed = new Set(o.sealedPaths);
-    const changed = parseChangedLines(git(path, ["-c", "core.quotepath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", `${o.base}..HEAD`]));
+    const changed = parseChangedLines(git(path, ["-c", "core.quotepath=false", "diff", "-U0", "--ignore-cr-at-eol", "--no-color", "--no-ext-diff", "--no-renames", `${o.base}..HEAD`]));
     const perFile = new Map<string, Candidate[]>();
     for (const [file, lines] of changed) {
-      if (isTestPath(file) || sealed.has(file)) continue;
+      if (isTestPath(file) || isNonCodePath(file) || sealed.has(file)) continue;
       let text: string[];
       try { text = readFileSync(join(path, file), "utf8").split("\n"); } catch { continue; }
       const cands: Candidate[] = [];
