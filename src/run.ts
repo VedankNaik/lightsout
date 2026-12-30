@@ -402,7 +402,14 @@ function checkIssue(target: Target, task: Task, deps: Deps) {
 }
 
 /** Native dependency links of an issue. Kept behind one function so ticket providers can take it over (#171). */
-const nativeBlockers = (target: Target, n: number, deps: Deps): number[] => (deps.blockers ?? openBlockers)(target.path, n);
+function nativeBlockers(target: Target, n: number, deps: Deps): number[] {
+  try {
+    return (deps.blockers ?? openBlockers)(target.path, n);
+  } catch (e) {
+    if (target.github) throw e; // a Target set up for GitHub must be able to read the links
+    return []; // otherwise the links are best effort: an unreadable answer must not stop every Task
+  }
+}
 
 /** The open blockers of an issue: native dependency links and the ones named in its text. */
 function openBlockersOf(target: Target, body: string, n: number, deps: Deps): number[] {
