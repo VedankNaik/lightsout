@@ -96,10 +96,7 @@ export function cloneAt(repo: string, sha: string, dir: string): void {
 /** `#93` for a Task from an issue, found in its source, id or title; else its id. */
 const labelOf = (e: BenchEntry) => {
   const n = /^github:(\d+)$/.exec(e.task.source)?.[1] ?? /^#?(\d+)$/.exec(e.task.id)?.[1] ?? /(?:issue-?|#)(\d+)/i.exec(`${e.task.id} ${e.task.title}`)?.[1];
-  if (n) return `#${n}`;
-  // Suite entries whose Task carries no number: the Run id of an issue Task ends in the issue number.
-  const tail = /^\d{12,}$/.test(e.runId) ? Number(e.runId.slice(-3)) : 0;
-  return tail ? `#${tail}` : e.task.id || e.runId;
+  return n ? `#${n}` : e.task.id || e.runId;
 };
 
 /** `pass`/`fail`/`error` for one replay, `p/n` over several. */
