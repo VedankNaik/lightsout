@@ -64,6 +64,8 @@ export function mutationRun(o: {
   sealedPaths: string[];
   cap: number;
   timeLimitMs?: number;
+  /** Removes the temporary directory; replaceable so a test can make it fail. */
+  removeDir?: (dir: string) => void;
 }): Mutation | undefined {
   const deadline = Date.now() + (o.timeLimitMs ?? MUTATION_TIME_LIMIT_MS);
   const dir = mkdtempSync(join(tmpdir(), "lightsout-mutate-"));
@@ -106,7 +108,9 @@ export function mutationRun(o: {
     return result;
   } finally {
     gitOk(o.worktree, ["worktree", "remove", "--force", path]);
-    rmSync(dir, { recursive: true, force: true });
+    // A folder that cannot be removed (Windows EPERM) must never replace the result.
+    try { (o.removeDir ?? ((d) => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })))(dir); }
+    catch (e) { console.error(`verify: could not remove temporary folder ${dir}: ${e instanceof Error ? e.message : String(e)}`); }
     gitOk(o.worktree, ["worktree", "prune"]);
   }
 }
