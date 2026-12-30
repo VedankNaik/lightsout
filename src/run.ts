@@ -760,7 +760,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         if (clean.verdict?.kind === "refused") { outcome = stop(privateStopReason(clean.verdict)); continue; }
         if (!rec.sessionId) { outcome = stop(`${stopReason(clean)} (the agent has no session to resume)`); continue; }
         if (rec.sealed?.length) dropSealedCommit(worktree);
-        const a = keepResult(deps.agent({ ...agentOpts, prompt: clean.verdict ? privateRepairPrompt(clean.output) : freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
+        const a = keepResult(deps.agent({ ...agentOpts, prompt: clean.verdict ? privateRepairPrompt(clean.output, clean.verdict.kind === "accepted" ? undefined : clean.verdict.source) : freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
         if (!a.ok) { outcome = stop(`fresh checkout repair round: ${a.reason}`); continue; }
         rec.sessionId = a.sessionId ?? rec.sessionId;
         commitLeft();

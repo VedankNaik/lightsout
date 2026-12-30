@@ -131,3 +131,11 @@ test("an untracked leftover from earlier steps does not make the review refuse",
   expect(result.reason).toBeUndefined();
   expect(f.calls).toContain("deliver");
 });
+
+test("an inconclusive reviewer stops the Task naming the review, not the private check", () => {
+  const f = fixture([{ verdict: "inconclusive", notes: "no evidence" }]);
+  const result = f.run();
+  expect(result.state).toBe("stopped");
+  expect(result.reason).toContain("review refused: ### Output");
+  expect(result.reason).not.toContain("private check");
+});
