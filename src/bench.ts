@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import type { Target } from "./config.ts";
 import { git } from "./git.ts";
-import { advance, NETWORK_STOP, retry, type Deps } from "./run.ts";
+import { advance, NETWORK_STOP, retry, SEALED_COMMIT, type Deps } from "./run.ts";
 import { defaultHome, listTasks, saveTask, type TaskRecord } from "./task.ts";
 
 export type BenchEntry = {
@@ -12,8 +12,6 @@ export type BenchEntry = {
   baseSha: string;
   sealed: { path: string; sha256: string; content: string }[];
 };
-
-const SEALED_COMMIT_MESSAGE = "Add sealed acceptance tests";
 
 /**
  * The commit a Task started from: `baseSha` when saved, else where the PR branch left the base. The sealed tests are
@@ -36,8 +34,8 @@ function baseOf(rec: TaskRecord, repo: string): string {
   if (onBase.has(rec.head)) throw new Error(`head ${rec.head} is on ${rec.base} itself, so where the branch started is unknown`);
   const fork = branch.find((c) => onBase.has(c));
   if (!fork) throw new Error(`head ${rec.head} never meets ${rec.base}'s first-parent line`);
-  if (!branch.slice(0, branch.indexOf(fork)).some((c) => git(repo, ["log", "-1", "--format=%s", c]) === SEALED_COMMIT_MESSAGE)) {
-    throw new Error(`no "${SEALED_COMMIT_MESSAGE}" commit on the branch of ${rec.head}`);
+  if (!branch.slice(0, branch.indexOf(fork)).some((c) => git(repo, ["log", "-1", "--format=%s", c]) === SEALED_COMMIT)) {
+    throw new Error(`no "${SEALED_COMMIT}" commit on the branch of ${rec.head}`);
   }
   return fork;
 }

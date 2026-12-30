@@ -255,7 +255,12 @@ export function builderName(path: string, taken: (p: string) => boolean): string
   return to;
 }
 
-const SEALED_COMMIT = "Add sealed acceptance tests";
+export const SEALED_COMMIT = "Add sealed acceptance tests";
+
+/** If HEAD is the sealed commit, drop it. */
+function dropSealedCommit(worktree: string) {
+  if (git(worktree, ["log", "-1", "--format=%s"]) === SEALED_COMMIT) git(worktree, ["reset", "-q", "--hard", "HEAD~1"]);
+}
 
 /** An Activity of a Run: printed, and added to the Target's feed. */
 function log(home: string, rec: TaskRecord, text: string) {
@@ -754,7 +759,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         const stopReason = (c: typeof clean) => c.verdict && c.verdict.kind !== "accepted" ? privateStopReason(c.verdict) : freshStopReason(c.missing);
         if (clean.verdict?.kind === "refused") { outcome = stop(privateStopReason(clean.verdict)); continue; }
         if (!rec.sessionId) { outcome = stop(`${stopReason(clean)} (the agent has no session to resume)`); continue; }
-        if (rec.sealed?.length && git(worktree, ["log", "-1", "--format=%s"]) === SEALED_COMMIT) git(worktree, ["reset", "-q", "--hard", "HEAD~1"]);
+        if (rec.sealed?.length) dropSealedCommit(worktree);
         const a = keepResult(deps.agent({ ...agentOpts, prompt: clean.verdict ? privateRepairPrompt(clean.output) : freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
         if (!a.ok) { outcome = stop(`fresh checkout repair round: ${a.reason}`); continue; }
         rec.sessionId = a.sessionId ?? rec.sessionId;
@@ -793,7 +798,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           if ((rec.resyncs ?? 0) < 2) {
             rec.resyncs = (rec.resyncs ?? 0) + 1;
             // The sealed tests are copied in again by verify.
-            if (rec.sealed?.length && git(worktree, ["log", "-1", "--format=%s"]) === SEALED_COMMIT) git(worktree, ["reset", "-q", "--hard", "HEAD~1"]);
+            if (rec.sealed?.length) dropSealedCommit(worktree);
             log(home, rec, `ship: ${target.base} moved, back to verify`);
             setState(rec, "verify", o);
             continue;
