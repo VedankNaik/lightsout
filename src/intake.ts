@@ -30,13 +30,18 @@ export function withTempFile<T>(text: string, fn: (file: string) => T): T {
   }
 }
 
+/** Quote one argument for cmd.exe. cmd expands %VAR% even inside double quotes, so `%` becomes " percent" (an env var would let a `"` break out). */
+export function winQuote(s: string): string {
+  return `"${s.replace(/"/g, "'").replace(/%/g, " percent").replace(/\r?\n/g, " ")}"`;
+}
+
 /**
  * Run `az`. On Windows az is a .cmd that needs a shell, so args are double-quoted with `"`->`'` and newlines
  * flattened. Long text (PR descriptions, comments) must go through `@file` (withTempFile) so it arrives intact.
  */
 export function az(args: string[], cwd: string): string {
   const win = process.platform === "win32";
-  const a = win ? args.map((s) => `"${s.replace(/"/g, "'").replace(/\r?\n/g, " ")}"`) : args;
+  const a = win ? args.map(winQuote) : args;
   return execFileSync("az", a, { cwd, encoding: "utf8", stdio: "pipe", shell: win });
 }
 /** Azure Boards fields are HTML. shortcut: tags and common entities only, no full HTML parser; upgrade if fields come out garbled. */
