@@ -1,14 +1,17 @@
 import { spawnSync } from "node:child_process";
 import type { Target } from "./config.ts";
+import { existingBaseRef } from "./worktree.ts";
 import { defaultHome, listTasks } from "./task.ts";
 
 const git = (cwd: string, args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 
 interface BaseCommit { sha: string; parents: string[]; subject: string; body: string }
 
-/** The base's history, read with one `git log`. Local git only. Empty when the base can't be read. */
+/** The base's history, read with one `git log`. Reads origin's base (fetched), else the local base; never creates a commit. Empty when the base can't be read. */
 function readBase(target: Target): BaseCommit[] {
-  const log = git(target.path, ["log", target.base, "--format=%H%x1f%P%x1f%s%x1f%B%x1e"]);
+  const ref = existingBaseRef(target.path, target.base);
+  if (!ref) return [];
+  const log = git(target.path, ["log", ref, "--format=%H%x1f%P%x1f%s%x1f%B%x1e"]);
   if (log.status !== 0) return [];
   return log.stdout.split("\x1e").map((r) => r.replace(/^\n/, "")).filter((r) => r.trim()).map((r) => {
     const [sha = "", parents = "", subject = "", body = ""] = r.split("\x1f");
