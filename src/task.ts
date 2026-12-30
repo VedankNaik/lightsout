@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { lastActivity } from "./activity.ts";
+import { lastActivityIn, readFeed } from "./activity.ts";
 import { Assumption } from "./result.ts";
 
 export const STATES = ["intake", "seal", "plan", "build", "verify", "ship", "waiting", "done", "stopped"] as const;
@@ -151,12 +151,13 @@ const ago = (ms: number) => (ms < 60_000 ? `${Math.max(0, Math.floor(ms / 1000))
 /** One line per Task that isn't done: target, run id, state, time in it, title, age, last Activity, what it waits for. */
 export function statusLines(target?: string, home = defaultHome(), now = Date.now()): string[] {
   stopInterrupted(target, home);
+  const feeds = new Map<string, string[]>(); // each Target's feed is read once, however many Tasks are open
   return listTasks(target, home)
     .filter((r) => r.state !== "done")
     .map((r) => {
       const first = r.waitingFor?.text.split("\n").map((l) => l.replace(/[*#]/g, "").trim()).find((l) => l && l !== "Plan") ?? "";
       const w = r.waitingFor ? ` | waiting for ${r.waitingFor.kind}: ${first.slice(0, 80)}` : "";
-      const last = lastActivity(home, r.target, r.runId);
+      const last = lastActivityIn(feeds.get(r.target) ?? feeds.set(r.target, readFeed(home, r.target)).get(r.target)!, r.runId);
       const a = last ? ` | last activity ${ago(now - last.at.getTime())} ago: ${last.text}` : "";
       return `${r.target} ${r.runId} ${r.state} ${ago(now - Date.parse(r.history.at(-1)!.at))} ${r.task.title} (${ago(now - Date.parse(r.history[0].at))} old)${a}${w}`;
     });
