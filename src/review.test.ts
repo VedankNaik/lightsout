@@ -120,3 +120,14 @@ test("a reviewer cannot approve a different revision", () => {
   expect(f.run().reason).toContain("checkout changed");
   expect(f.calls).not.toContain("deliver");
 });
+
+test("an untracked leftover from earlier steps does not make the review refuse", () => {
+  const f = fixture([approval]);
+  writeFileSync(f.capture, `const fs=require('fs'), dir=process.env.LIGHTSOUT_EVIDENCE;
+    fs.writeFileSync(process.cwd()+'/leftover.tsbuildinfo','x');
+    fs.writeFileSync(dir+'/one.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64'));
+    fs.writeFileSync(dir+'/manifest.json',JSON.stringify({images:['one.png'],description:'timed frames'}));`);
+  const result = f.run();
+  expect(result.reason).toBeUndefined();
+  expect(f.calls).toContain("deliver");
+});
