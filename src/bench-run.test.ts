@@ -49,7 +49,7 @@ function setup(agentFor: (prompt: string, cwd: string) => AgentRun) {
   writeFileSync(configFile, '{"x":1}');
   const writeSuite = (ns: number[]) => writeFileSync(suiteFile, JSON.stringify(ns.map((n) => ({ ...entry(n), baseSha: sha }))));
   const run = (o: { runs?: number; model?: string; resume?: boolean; now?: Date; sleep?: (ms: number) => void } = {}) => benchRun({ name: "t", target, suiteFile, configFile, root: process.cwd(), home, deps, ...o });
-  return { repo, sha, home, calls, writeSuite, run, configFile };
+  return { repo, sha, home, calls, writeSuite, run, configFile, suiteFile };
 }
 
 const ok = (text: string): AgentRun => ({ ok: true, reason: "", costUsd: 0.5, sessionId: "s", text, stdout: "{}", stderr: "", turns: 3 });
@@ -123,4 +123,11 @@ test("a question becomes an Assumption and the build goes on", () => {
   expect(s.run({ model: "other" }).lines[0]).toBe("#1 pass");
   expect(s.calls).toHaveLength(2);
   expect(s.calls[1]).toContain("Go ahead with: A");
+});
+
+test("labels a text Task by its id, not by the milliseconds of a real-shaped Run id", () => {
+  const s = setup((_p, cwd) => (writes("ok", cwd), ok(done)));
+  const e = { ...entry(1), runId: "20261215064901748", baseSha: s.sha, task: { id: "add-login", title: "Add login", body: "do task 1", source: "text" } };
+  writeFileSync(s.suiteFile, JSON.stringify([e]));
+  expect(s.run().lines[0]).toBe("add-login pass");
 });
