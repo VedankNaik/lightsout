@@ -20,6 +20,24 @@ function killTree(pid: number): void {
   } else spawnSync(k.command, k.args, { stdio: "ignore" });
 }
 
+/** Exit code when the agent sent no event for the stall limit. */
+export const STALL_EXIT = 125;
+
+/** Tool calls an event starts (assistant `tool_use`) and ends (user `tool_result`), by id. */
+export function readToolIds(line: string): { started: string[]; finished: string[] } {
+  const none = { started: [], finished: [] };
+  let e: { type?: string; message?: { content?: unknown } };
+  try {
+    e = JSON.parse(line);
+  } catch {
+    return none;
+  }
+  const content = Array.isArray(e.message?.content) ? (e.message!.content as { type?: string; id?: string; tool_use_id?: string }[]) : [];
+  if (e.type === "assistant") return { started: content.filter((c) => c?.type === "tool_use" && c.id).map((c) => c.id!), finished: [] };
+  if (e.type === "user") return { started: [], finished: content.filter((c) => c?.type === "tool_result" && c.tool_use_id).map((c) => c.tool_use_id!) };
+  return none;
+}
+
 const summarized = ["file_path", "command", "pattern", "description", "url", "query", "path"];
 
 /** One line of claude's `stream-json` output: an Activity per tool call ("Edit src/a.ts", "Bash pnpm test"), and the result event as is. */
@@ -48,24 +66,43 @@ export function readEvent(line: string, cwd: string): { tools: string[]; result?
 }
 
 /**
- * Usage: node agent-runner.ts <timeoutMs> [--feed <home> <target> <prefix>] <command> [args...].
+ * Usage: node agent-runner.ts <timeoutMs> [--stall <ms>] [--feed <home> <target> <prefix>] <command> [args...].
  * Runs claude with stdin passed through, reads its `stream-json` output, writes each tool call to the Target's Activity feed
- * as "<prefix> <tool>", and prints only the last result event, which is what `--output-format json` would have printed.
+ * as "<prefix> <tool>", ends the call (exit 125) when no event arrives for --stall ms (the wait between a tool call and its result does not count), and prints only the last result event, which is what `--output-format json` would have printed.
  */
 if (import.meta.main) {
   let [ms, ...rest] = process.argv.slice(2);
   let feed: string[] | undefined;
+  let stallMs = 0;
+  if (rest[0] === "--stall") [stallMs, rest] = [Number(rest[1]), rest.slice(2)];
   if (rest[0] === "--feed") [feed, rest] = [rest.slice(1, 4), rest.slice(4)];
   const [command, ...args] = rest;
   // detached makes the child a process group leader, so process.kill(-pid) reaches its descendants.
   const child = spawn(command, args, { stdio: ["inherit", "pipe", "inherit"], detached: process.platform !== "win32" });
   let result = "";
+  let timedOut = false;
+  let stalled = false;
+  const pending = new Set<string>();
+  let stallTimer: NodeJS.Timeout | undefined;
+  // Runs out only while no tool call waits for its result: a slow test suite sends no events and is not quiet.
+  const rearm = () => {
+    clearTimeout(stallTimer);
+    if (!(stallMs > 0) || pending.size > 0) return;
+    stallTimer = setTimeout(() => {
+      stalled = true;
+      if (child.pid) killTree(child.pid);
+    }, stallMs);
+  };
+  rearm();
   createInterface({ input: child.stdout! }).on("line", (line) => {
+    const ids = readToolIds(line);
+    for (const id of ids.started) pending.add(id);
+    for (const id of ids.finished) pending.delete(id);
+    rearm();
     const e = readEvent(line, process.cwd());
     if (e.result) result = e.result;
     if (feed) for (const t of e.tools) appendActivity(feed[0], feed[1], `${feed[2]} ${t}`);
   });
-  let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     if (child.pid) killTree(child.pid);
@@ -76,6 +113,7 @@ if (import.meta.main) {
   });
   child.on("close", (code) => {
     clearTimeout(timer);
-    process.stdout.write(result, () => process.exit(timedOut ? TIMEOUT_EXIT : (code ?? 1)));
+    clearTimeout(stallTimer);
+    process.stdout.write(result, () => process.exit(timedOut ? TIMEOUT_EXIT : stalled ? STALL_EXIT : (code ?? 1)));
   });
 }

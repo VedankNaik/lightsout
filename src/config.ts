@@ -54,6 +54,8 @@ export const Target = z.object({
       maxTurns: z.number().int().positive().default(150),
       maxBudgetUsd: z.number().positive().default(15),
       wallMinutes: z.number().positive().default(120),
+      // Ends an agent call that sends no event this long; the wait for a tool result does not count. Left out: 15.
+      stallMinutes: z.number().positive().optional(),
       repairRounds: z.number().int().nonnegative().default(2),
     })
     .prefault({}),
