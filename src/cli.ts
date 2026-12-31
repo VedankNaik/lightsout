@@ -10,12 +10,23 @@ import { outcomeLines } from "./report.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, canMoveOn, findReply, flushPings, resume, retry, shouldStopWatching, start, startedReport, watchRound } from "./run.ts";
 import { defaultHome, listTasks, loadTaskRecord, statusLines } from "./task.ts";
+import { LockedError, withTargetLock } from "./lock.ts";
 import { activityFile, appendActivity } from "./activity.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 if (existsSync(join(root, ".env"))) process.loadEnvFile(join(root, ".env"));
 
 const [command, targetName, ...words] = process.argv.slice(2);
+// Holds the Target's lock for one command; a second command fails at once and says who holds it.
+function locked<T>(fn: () => T): T {
+  try {
+    return withTargetLock(targetName!, defaultHome(), fn);
+  } catch (e) {
+    if (!(e instanceof LockedError)) throw e;
+    console.error(e.message);
+    process.exit(1);
+  }
+}
 // A crash goes to the Target's feed as one line: a scheduled round runs in a console nobody sees.
 process.on("uncaughtException", (e) => {
   if (targetName) appendActivity(defaultHome(), targetName, `${command} crashed: ${(e.stack ?? String(e)).split("\n").slice(0, 3).map((l) => l.trim()).join(" | ")}`);
@@ -142,7 +153,7 @@ if (command === "resume") {
     console.log(`${runId} is still waiting for a reply`);
     process.exit(0);
   }
-  const record = advance(resume(rec, target, text), target);
+  const record = locked(() => advance(resume(rec, target, text), target));
   console.log(JSON.stringify(record, null, 2));
   await flushPings();
   process.exit(record.outcome === "failed" ? 1 : 0);
@@ -170,14 +181,15 @@ if (command === "retry") {
     process.exit(2);
   }
   const target = loadRunnableTarget(join(root, "targets", `${targetName}.json`));
-  let rec;
-  try {
-    rec = retry(loadTaskRecord(targetName, runId), target);
-  } catch (e) {
-    console.error((e as Error).message);
-    process.exit(1);
-  }
-  const record = advance(rec, target);
+  const record = locked(() => {
+    try {
+      return advance(retry(loadTaskRecord(targetName, runId), target), target);
+    } catch (e) {
+      if (!/^Task .* (is not stopped|cannot retry)/.test((e as Error).message)) throw e;
+      console.error((e as Error).message);
+      process.exit(1);
+    }
+  });
   console.log(JSON.stringify(record, null, 2));
   await flushPings();
   process.exit(record.outcome === "failed" ? 1 : 0);
@@ -204,7 +216,14 @@ if (command === "watch") {
   while (!stopped) {
     inRound = true;
     console.log(`[${new Date().toTimeString().slice(0, 8)}] round start`);
-    const round = watchRound(targetName, target, undefined, undefined, undefined, max - started.length);
+    let round;
+    try {
+      round = watchRound(targetName, target, undefined, undefined, undefined, max - started.length);
+    } catch (e) {
+      if (!(e instanceof LockedError)) throw e;
+      console.error(e.message);
+      process.exit(1);
+    }
     started.push(...round.started);
     console.log(round.line);
     inRound = false;
@@ -246,10 +265,12 @@ if (command !== "run" || !targetName || words.length === 0) {
 
 const target = loadRunnableTarget(join(root, "targets", `${targetName}.json`));
 const task = words.filter((w) => w !== "--no-plan" && w !== "--plan");
-const rec = start(targetName, target, task.join(" "));
-if (words.includes("--plan")) rec.plan = true;
-if (words.includes("--no-plan")) rec.plan = false;
-const record = advance(rec, target);
+const record = locked(() => {
+  const rec = start(targetName, target, task.join(" "));
+  if (words.includes("--plan")) rec.plan = true;
+  if (words.includes("--no-plan")) rec.plan = false;
+  return advance(rec, target);
+});
 console.log(JSON.stringify(record, null, 2));
 await flushPings();
 process.exit(record.outcome === "failed" ? 1 : 0);
