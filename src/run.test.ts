@@ -367,7 +367,7 @@ test("retry: refuses a Task that is not stopped, or whose worktree is gone", () 
   advance(rec, s.target, s.home, s.deps); // delivered: the worktree is removed
   const done = loadTaskRecord("t", rec.runId, s.home);
   expect(() => retry(done, s.target, s.home, s.deps)).toThrow("not stopped");
-  expect(() => retry({ ...done, state: "stopped" }, s.target, s.home, s.deps)).toThrow("worktree is gone");
+  expect(() => retry({ ...done, state: "stopped", pr: undefined }, s.target, s.home, s.deps)).toThrow("worktree is gone");
 });
 
 test("ping: waiting, done and stopped ping with target, title, state and the link; PR beats the ticket URL", async () => {
