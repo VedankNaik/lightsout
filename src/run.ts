@@ -651,24 +651,27 @@ export function startedReport(targetName: string, runIds: string[], home = join(
 /** Stop reasons caused by the network, not the Task: `watch` retries them after 10 minutes. */
 export const NETWORK_STOP =/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host|Can't reach the API server|error connecting to|Connection timed out|unable to access 'https:\/\//i;
 
+/** Whether today's spend has reached `caps.maxDailyUsd`. Says so once per day in the Activity feed: a round every few minutes must not fill it. */
+function dailyLimitReached(targetName: string, target: Target, home: string, now: Date): boolean {
+  const limit = target.caps.maxDailyUsd;
+  if (limit === undefined) return false;
+  const day = localDay(now);
+  const spent = listTasks(targetName, home).reduce((sum, r) => sum + spentOnDay(r, day), 0);
+  if (spent < limit) return false;
+  const text = `pickup paused: daily limit of $${limit} reached`;
+  if (!readFeed(home, targetName).some((l) => l.startsWith(day) && l.includes(text))) {
+    const full = `${text} ($${spent.toFixed(2)} spent today); starts no new Task until tomorrow`;
+    console.log(full);
+    appendActivity(home, targetName, full, now);
+  }
+  return true;
+}
+
 /** Start and advance the open issues matching `pickup`, oldest first, when no Task of the target is mid-run. Returns the issue numbers started. */
 function pickUp(targetName: string, target: Target, home: string, deps: Deps, room = Infinity, started: string[] = [], now = new Date()): number[] {
   const picked: number[] = [];
   try {
-    const limit = target.caps.maxDailyUsd;
-    if (limit !== undefined) {
-      const day = localDay(now);
-      const spent = listTasks(targetName, home).reduce((sum, r) => sum + spentOnDay(r, day), 0);
-      if (spent >= limit) {
-        // Said once per day: a round every few minutes must not fill the feed.
-        const text = `pickup paused: daily limit of $${limit} reached ($${spent.toFixed(2)} spent today); starts no new Task until tomorrow`;
-        if (!readFeed(home, targetName).some((l) => l.startsWith(day) && l.endsWith(text))) {
-          console.log(text);
-          appendActivity(home, targetName, text, now);
-        }
-        return picked;
-      }
-    }
+    if (dailyLimitReached(targetName, target, home, now)) return picked;
     // An unreadable record can't say which issue it was, so it might be picked up a second time: pause pickup until the file is fixed or removed.
     const bad = unreadableRecords(targetName, home);
     if (bad.length) {
@@ -683,6 +686,8 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps, ro
       try {
         if (seen.has(`github:${issue.number}`) || openBlockersOf(target, issue.body, issue.number, deps).length) continue;
         if (target.github?.issues && !target.github.issues.includes(issue.number)) continue;
+        // Tasks started earlier in this round have spent money: look again before each start.
+        if (dailyLimitReached(targetName, target, home, now)) break;
         const next = start(targetName, target, String(issue.number), home, deps);
         picked.push(issue.number);
         started.push(next.runId);
