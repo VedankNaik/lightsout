@@ -270,7 +270,7 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
   const passes = counted.filter((r) => r.outcome === "pass").length;
   const sum = (f: (r: Replay) => number) => Math.round(counted.reduce((a, r) => a + f(r), 0) * 100) / 100;
   const lines = [...outcomeLines, `pass rate ${passes}/${counted.length}, cost $${sum((r) => r.costUsd)}, ${sum((r) => r.minutes)} minutes`];
-  if (results.baseline) lines.push(...baselineReport(entries, replays, results.baseline, runs));
+  if (results.baseline) lines.push(...baselineReport(entries, results.baseline, runs));
 
   return { lines, file, results };
 }
@@ -358,28 +358,20 @@ function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target
 }
 
 /**
- * lightsout next to plain Claude Code over the same suite. The totals count only the (Task, run) pairs where both sides
- * gave a real answer, so an infrastructure error on one side can't tilt the comparison.
+ * The plain Claude Code numbers, added under the usual lines: one line per Task, then the totals over every run that
+ * gave a real answer (an infrastructure error is left out), with how many runs that is.
  */
-function baselineReport(entries: BenchEntry[], ls: Replay[], base: Replay[], runs: number): string[] {
-  const lines = ["", "lightsout vs plain Claude Code (one agent call, same model and budget; no sealed tests feedback, repair rounds or reviews):"];
-  const pairs: [Replay, Replay][] = [];
+function baselineReport(entries: BenchEntry[], base: Replay[], runs: number): string[] {
+  const lines: string[] = [];
   for (const e of entries) {
-    const l = ls.filter((r) => r.runId === e.runId);
     const b = base.filter((r) => r.runId === e.runId);
-    lines.push(`${labelOf(e)} lightsout ${l.length ? summarize(l) : "-"}, plain ${b.length ? summarize(b) : "-"}`);
-    for (const x of l) {
-      const y = b.find((r) => r.run === x.run);
-      if (y && x.outcome !== "error" && y.outcome !== "error") pairs.push([x, y]);
-    }
+    lines.push(`${labelOf(e)} plain ${b.length ? summarize(b) : "-"}`);
   }
+  const real = base.filter((r) => r.outcome !== "error");
   const r2 = (n: number) => Math.round(n * 100) / 100;
-  const total = (side: 0 | 1) => {
-    const rs = pairs.map((p) => p[side]);
-    return `pass rate ${rs.filter((r) => r.outcome === "pass").length}/${rs.length}, cost $${r2(rs.reduce((a, r) => a + r.costUsd, 0))}, ${r2(rs.reduce((a, r) => a + r.minutes, 0))} minutes`;
-  };
-  lines.push(`${entries.length} Task${entries.length === 1 ? "" : "s"} x ${runs} run${runs === 1 ? "" : "s"} per side; ${pairs.length} run${pairs.length === 1 ? "" : "s"} answered on both sides:`);
-  lines.push(`lightsout: ${total(0)}`, `plain Claude Code: ${total(1)}`);
+  const sum = (f: (r: Replay) => number) => r2(real.reduce((a, r) => a + f(r), 0));
+  lines.push(`baseline: pass rate ${real.filter((r) => r.outcome === "pass").length}/${real.length}, cost $${sum((r) => r.costUsd)}, ${sum((r) => r.minutes)} minutes`);
+  lines.push(`runs: ${runs} per Task, ${entries.length} Task${entries.length === 1 ? "" : "s"}; one plain Claude Code call per run (same model and budget, no sealed tests feedback, repair rounds or reviews)`);
   lines.push("Note: the suite holds only Tasks lightsout already merged, which favours lightsout.");
   return lines;
 }

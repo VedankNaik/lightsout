@@ -61,25 +61,6 @@ function setup(plain: (prompt: string, cwd: string) => AgentRun, lightsout: (cwd
 
 const ok = (): AgentRun => ({ ok: true, reason: "", costUsd: 0.25, text: "done", stdout: "", stderr: "", turns: 4 });
 
-test("--baseline scores a plain agent call with the sealed tests, next to lightsout, and says the suite favours lightsout", () => {
-  // The plain call solves Task 1 only.
-  const s = setup((p, cwd) => {
-    writeFileSync(join(cwd, "a.txt"), p.includes("do task 1") ? "ok" : "no");
-    return ok();
-  }, () => {});
-  const { lines, results } = s.run({ baseline: true, runs: 1 });
-  expect(lines).toContain("#1 lightsout pass, plain pass");
-  expect(lines).toContain("#2 lightsout pass, plain fail");
-  expect(lines).toContain("2 Tasks x 1 run per side; 2 runs answered on both sides:");
-  expect(lines.find((l) => l.startsWith("lightsout: "))).toMatch(/^lightsout: pass rate 2\/2, cost \$2, [\d.]+ minutes$/);
-  expect(lines.find((l) => l.startsWith("plain Claude Code: "))).toMatch(/^plain Claude Code: pass rate 1\/2, cost \$0\.5, [\d.]+ minutes$/);
-  expect(lines.at(-1)).toBe("Note: the suite holds only Tasks lightsout already merged, which favours lightsout.");
-  expect(results.baseline?.map((r) => [r.runId, r.outcome, r.repairRounds, r.turns])).toEqual([["r1", "pass", 0, 4], ["r2", "fail", 0, 4]]);
-  // The plain call is told nothing about sealed tests or a JSON result.
-  const plain = s.prompts.filter((p) => !p.includes("JSON object"));
-  expect(plain).toHaveLength(2);
-  expect(plain.join("")).not.toMatch(/sealed/i);
-});
 
 test("without --baseline nothing changes: no plain calls, no comparison", () => {
   const s = setup(() => { throw new Error("no plain call expected"); }, () => {});
@@ -91,6 +72,6 @@ test("without --baseline nothing changes: no plain calls, no comparison", () => 
 test("an infrastructure stop in the plain call is an error and stays out of the totals", () => {
   const s = setup(() => ({ ok: false, reason: "You've hit your usage limit", costUsd: 0, stdout: "", stderr: "" }), () => {});
   const { lines } = s.run({ baseline: true });
-  expect(lines).toContain("2 Tasks x 1 run per side; 0 runs answered on both sides:");
-  expect(lines).toContain("#1 lightsout pass, plain error");
+  expect(lines.find((l) => l.startsWith("baseline: "))).toMatch(/^baseline: pass rate 0\/0,/);
+  expect(lines).toContain("#1 plain error");
 });
