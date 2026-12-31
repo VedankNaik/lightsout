@@ -53,6 +53,8 @@ export const Target = z.object({
     .object({
       maxTurns: z.number().int().positive().default(150),
       maxBudgetUsd: z.number().positive().default(15),
+      // Optional spending limit per local day for the Target: once reached, `watch` starts no new Task until the next day. Resumed and retried Tasks still run.
+      maxDailyUsd: z.number().positive().optional(),
       wallMinutes: z.number().positive().default(120),
       repairRounds: z.number().int().nonnegative().default(2),
     })

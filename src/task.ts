@@ -41,6 +41,8 @@ const TaskRecord = z.object({
   /** `run --plan` / `--no-plan`: this Task's plan gate, overriding the Target's `planGate`. */
   plan: z.boolean().optional(),
   costUsd: z.number(),
+  /** `costUsd` spent per local day (YYYY-MM-DD), for the daily limit. Older records lack it; see `spentOnDay`. */
+  costByDay: z.record(z.string(), z.number()).optional(),
   /** Last `total_cost_usd` seen per agent session; a resumed session reports its running total, so a run's own cost is the difference. */
   sessionCosts: z.record(z.string(), z.number()).optional(),
   pr: z.string().optional(),
@@ -102,6 +104,26 @@ const TaskRecord = z.object({
 export type TaskRecord = z.infer<typeof TaskRecord>;
 
 /** The agent's assumptions plus the ones lightsout made. */
+/** The local day of a time, as YYYY-MM-DD. */
+export const localDay = (d: Date) => d.toLocaleString("sv").slice(0, 10);
+
+/** What a Task spent on a local day. A record without `costByDay` counts all its cost on the day it started. */
+export function spentOnDay(r: TaskRecord, day: string): number {
+  if (r.costByDay) return r.costByDay[day] ?? 0;
+  const at = r.history[0]?.at;
+  return at && localDay(new Date(at)) === day ? r.costUsd : 0;
+}
+
+/** Add a call's cost to today's total; `costUsd` is already updated, so older cost without a ledger goes to the day the Task started. */
+export function bookDay(r: TaskRecord, amount: number, now = new Date()): void {
+  const day = localDay(now);
+  if (!r.costByDay) {
+    const older = r.costUsd - amount;
+    r.costByDay = older > 0 ? { [localDay(new Date(r.history[0]?.at ?? now))]: older } : {};
+  }
+  r.costByDay[day] = (r.costByDay[day] ?? 0) + amount;
+}
+
 export const allAssumptions = (r: TaskRecord) => [...(r.assumptions ?? []), ...(r.lightsoutAssumptions ?? [])];
 
 export const defaultHome = () => join(homedir(), ".lightsout");

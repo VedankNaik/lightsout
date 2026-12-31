@@ -13,10 +13,10 @@ import { freshCheck, freshRepairPrompt, freshStopReason, privateRepairPrompt, pr
 import { fingerprintDiff, git, gitCodeFingerprint, gitOk } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { humanOnlyFiles, mergeHoldReason, parseNameStatus } from "./hold.ts";
-import { appendActivity } from "./activity.ts";
+import { appendActivity, readFeed } from "./activity.ts";
 import { ping, pingText } from "./notify.ts";
 import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
-import { allAssumptions, listTasks, saveTask, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
+import { allAssumptions, bookDay, listTasks, localDay, spentOnDay, saveTask, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, msg, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 import { reviewRevision } from "./review.ts";
@@ -619,7 +619,7 @@ function watchRoundLocked(targetName: string, target: Target, home: string, deps
     }
   }
   const started: string[] = [];
-  const picked = target.pickup && room > 0 ? pickUp(targetName, target, home, deps, room, started) : [];
+  const picked = target.pickup && room > 0 ? pickUp(targetName, target, home, deps, room, started, now) : [];
   // Idle: nothing happened, and no waiting question could still time out (a high-risk one is final once its note is posted).
   const mayTimeOut = waiting.some((r) => r.state === "waiting" && r.waitingFor?.kind === "question" && ((r.waitingFor.risk === "low" && r.waitingFor.default) || !r.blockedPosted));
   const summary = `waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${settled.length || stillPending.length ? `, merge checks: settled ${settled.join(" ") || "none"}, pending ${stillPending.join(" ") || "none"}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
@@ -652,9 +652,23 @@ export function startedReport(targetName: string, runIds: string[], home = join(
 export const NETWORK_STOP =/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host|Can't reach the API server|error connecting to|Connection timed out|unable to access 'https:\/\//i;
 
 /** Start and advance the open issues matching `pickup`, oldest first, when no Task of the target is mid-run. Returns the issue numbers started. */
-function pickUp(targetName: string, target: Target, home: string, deps: Deps, room = Infinity, started: string[] = []): number[] {
+function pickUp(targetName: string, target: Target, home: string, deps: Deps, room = Infinity, started: string[] = [], now = new Date()): number[] {
   const picked: number[] = [];
   try {
+    const limit = target.caps.maxDailyUsd;
+    if (limit !== undefined) {
+      const day = localDay(now);
+      const spent = listTasks(targetName, home).reduce((sum, r) => sum + spentOnDay(r, day), 0);
+      if (spent >= limit) {
+        // Said once per day: a round every few minutes must not fill the feed.
+        const text = `pickup paused: daily limit of $${limit} reached ($${spent.toFixed(2)} spent today); starts no new Task until tomorrow`;
+        if (!readFeed(home, targetName).some((l) => l.startsWith(day) && l.endsWith(text))) {
+          console.log(text);
+          appendActivity(home, targetName, text, now);
+        }
+        return picked;
+      }
+    }
     // An unreadable record can't say which issue it was, so it might be picked up a second time: pause pickup until the file is fixed or removed.
     const bad = unreadableRecords(targetName, home);
     if (bad.length) {
@@ -702,6 +716,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     log(home, rec, total.ok ? `agent: finished, $${run.costUsd.toFixed(2)}` : `agent: ${total.reason}`);
     // Booked here, per call, so a later call in the same Gate repair loop sees what the earlier ones spent.
     rec.costUsd += run.costUsd;
+    if (run.costUsd > 0) bookDay(rec, run.costUsd);
     rec.turns = (rec.turns ?? 0) + (run.turns ?? 0);
     const session = total.sessionId ?? opts.resume;
     // A run without a total (timeout, spawn error) must not reset the stored one.
