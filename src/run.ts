@@ -443,7 +443,13 @@ export const CHECKS_LIMIT_MINUTES = 60;
 function runAfterMergeOnce(rec: TaskRecord, target: Target, home: string, deps: Deps): void {
   if (!target.afterMerge || rec.afterMerge || rec.bench) return;
   try {
-    const commit = (deps.mergeCommit ?? mergeCommitOf)(target.path, rec.pr!);
+    // The PR's merge commit from the host; failing that, the tip of the local base, which the merge just moved.
+    let commit = (deps.mergeCommit ?? mergeCommitOf)(target.path, rec.pr!);
+    if (!commit) {
+      try {
+        commit = refSha(target.path, target.base) || undefined;
+      } catch {}
+    }
     rec.afterMerge = (deps.afterMerge ?? runAfterMerge)(target.afterMerge, target.path, rec.pr!, commit);
   } catch (e) {
     rec.afterMerge = { ok: false, at: new Date().toISOString(), detail: msg(e) };
