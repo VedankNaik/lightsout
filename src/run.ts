@@ -100,6 +100,23 @@ Your last message must be only this JSON object, nothing else, listing the test 
   { "files": ["relative/path.test.ts"] }
 `;
 
+const gateOn = (t: Target) => t.gate.some((c) => c.trim() !== "");
+/** "The Gate and sealed tests passed on the retry", naming only the checks that are configured. */
+export function checksPassed(t: Target, hasSealed: boolean, where: string): string {
+  const names = [gateOn(t) ? "Gate" : "", hasSealed ? "sealed tests" : ""].filter(Boolean);
+  if (!names.length) return "No Gate or sealed tests are configured, so none passed";
+  return `The ${names.join(" and ")} passed ${where}`;
+}
+/** The PR sentence about the fresh run in a clean checkout, built from the checks that ran there. */
+export function freshSentence(t: Target, hasSealed: boolean): string {
+  const names = [gateOn(t) ? "Gate" : "", hasSealed ? "sealed tests" : ""].filter(Boolean);
+  const again = t.setup.some((c) => c.trim() !== "") ? " (setup run again there)" : "";
+  const priv = t.privateCheck ? "the private check accepted the change" : "";
+  const checks = names.length ? `The ${names.join(" and ")} also passed in a clean checkout of the committed HEAD${again}` : "";
+  if (checks) return checks + (priv ? `, and ${priv}` : "") + ".";
+  return priv ? `In a clean checkout of the committed HEAD${again}, ${priv}.` : `No Gate or sealed tests ran in a clean checkout of the committed HEAD${again}.`;
+}
+
 /** The seal state: sealed tests written by a separate agent in a scratch worktree at the base ref. Returns the reason to stop, or "" when `rec.sealed` is saved. The scratch worktree is always removed. */
 function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOpts: Parameters<Deps["agent"]>[0]): string {
   const sealed = target.sealed!;
@@ -890,9 +907,10 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           if (target.reviews && (!rec.review || rec.review.head !== rec.head || rec.review.base !== rec.syncedBase)) throw new Error("No approval for the current revision and base");
           const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
+          const hasSealed = !!(rec.sealed?.length && target.sealed);
           const retryNote = rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "";
           const stale = rec.resultStale;
-          const body = retryNote + prBody(stale ? "The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. The Gate and sealed tests passed on the retry." : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `The Gate and sealed tests also passed in a clean checkout of the committed HEAD (setup run again there)${target.privateCheck ? ", and the private check accepted the change" : ""}.\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
+          const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body: (rec.review?.notes ?? "") + body });
           log(home, rec, `ship: delivered ${rec.pr ?? rec.branch}`);
         }
