@@ -14,6 +14,6 @@ export function commandsSection(target: Pick<Target, "setup" | "gate"> & { seale
 ${where} Run the Target's tools the way these commands do:
 
 ${list("Setup:", target.setup)}${list("Gate:", target.gate)}${list("Sealed tests (run command):", target.sealed ? [target.sealed.run] : [])}
-Guessing how to start a tool (for example a bare \`npx <tool>\`) can fail even though everything is installed. A tool failing to start is not evidence that dependencies are missing: do not conclude that, and do not skip running tests or type checks because of it. Use the commands above, or the way they invoke the tool.
+Guessing how to start a tool can fail even though everything is installed. A tool failing to start is not evidence that dependencies are missing: do not conclude that, and do not skip running tests or type checks because of it. Use the commands above, or the way they invoke the tool.
 `;
 }
