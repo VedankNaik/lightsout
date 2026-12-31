@@ -1014,7 +1014,6 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const peekNote = peek ? `**Held: ${peek}.** Treat the sealed tests as seen by the builder.\n\n` : "";
           const retryNote = peekNote + (rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "");
           const stale = rec.resultStale;
-          const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
           let shots = "";
           const shotDir = target.screenshots && evidenceDir(runDir);
           if (target.screenshots && target.delivery === "pr") {
@@ -1026,7 +1025,8 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
               shots = `## Screenshots\n\nNot published: ${msg(e).replace(/\s+/g, " ").slice(0, 300)}\n\n`;
             }
           }
-          rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body: (rec.review?.notes ?? "") + body.replace(/<details>/, () => shots + "<details>") });
+          const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "") + shots) +(issue ? `\nCloses #${issue}\n` : "");
+          rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body: (rec.review?.notes ?? "") + body });
           log(home, rec, `ship: delivered ${rec.pr ?? rec.branch}`);
           saveTask(rec, home); // a crash from here on must not lose the PR
         }

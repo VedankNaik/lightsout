@@ -32,3 +32,11 @@ describe("screenshots", () => {
     expect(evidenceDir(run)).toBe(b);
   });
 });
+
+describe("non-GitHub origin", () => {
+  it("never puts a remote URL in the section", () => {
+    const s = screenshotSection(undefined, "run1", ["a.png"]);
+    expect(s).toContain("![a.png](lightsout-evidence/run1/a.png)");
+    expect(s).not.toContain("://");
+  });
+});

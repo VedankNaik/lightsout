@@ -24,8 +24,10 @@ export function githubWebUrl(remote: string): string | undefined {
 
 /** The PR section that shows the images. */
 export function screenshotSection(web: string | undefined, folder: string, names: string[]): string {
-  if (!web) return `## Screenshots\n\nStored on the \`${EVIDENCE_BRANCH}\` branch, not on this branch:\n\n${names.map((n) => `- \`${folder}/${n}\``).join("\n")}\n\n`;
-  const rows = names.map((n) => `### ${n.replace(/\.png$/, "")}\n\n![${n}](${web}/blob/${EVIDENCE_BRANCH}/${folder}/${n}?raw=true)`);
+  const path = (n: string) => `${folder}/${n}`;
+  // Without a GitHub address the image refers to its path on the evidence branch (no remote URL, so no credentials).
+  const url = (n: string) => web ? `${web}/blob/${EVIDENCE_BRANCH}/${path(n)}?raw=true` : `${EVIDENCE_BRANCH}/${path(n)}`;
+  const rows = names.map((n) => `### ${n.replace(/\.png$/, "")}\n\n![${n}](${url(n)})`);
   return `## Screenshots\n\nStored on the \`${EVIDENCE_BRANCH}\` branch, not on this branch.\n\n${rows.join("\n\n")}\n\n`;
 }
 
@@ -34,9 +36,8 @@ export function screenshotSection(web: string | undefined, folder: string, names
  * Returns the PR section. Throws when a file is missing or not a PNG, or the push fails.
  */
 export function publishScreenshots(o: { repo: string; dir: string; names: string[]; folder: string }): string {
-  const remote = git(o.repo, ["remote", "get-url", "origin"]);
-  // A non-GitHub origin still gets an image link, built on the remote's own address.
-  const web = githubWebUrl(remote) ?? remote.replace(/\\/g, "/").replace(/\.git\/?$/, "").replace(/ /g, "%20");
+  // Only a GitHub address is ever put in the PR; any other origin may carry credentials or have no web layout.
+  const web = githubWebUrl(git(o.repo, ["remote", "get-url", "origin"]));
   const files = o.names.map((name) => {
     const file = join(o.dir, name);
     if (!existsSync(file)) throw new Error(`screenshot not written by the private check: ${name}`);
