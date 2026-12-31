@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentRun } from "./agent.ts";
 import { tidyFiles } from "./tidy.ts";
 import { agentEnv } from "./git.ts";
@@ -16,11 +19,22 @@ c.on("error", () => process.exit(1));
 c.on("exit", (code, sig) => { clearTimeout(t); process.exit(code === null ? (sig ? 1 : 0) : code); });
 `;
 
+/** cmd.exe has no `true` or `false`; gates written for a POSIX shell use them. A folder with both is put on PATH on Windows. */
+function winShims(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform !== "win32") return env;
+  const dir = join(tmpdir(), "lightsout-shims");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "true.cmd"), "@exit /b 0\r\n");
+  writeFileSync(join(dir, "false.cmd"), "@exit /b 1\r\n");
+  const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  return { ...env, [key]: `${env[key] ?? ""};${dir}` };
+}
+
 export function runCommands(cwd: string, commands: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): { ok: boolean; output: string; status: number | null } {
   let output = "";
   let status: number | null = 0;
   for (const command of commands) {
-    const env = opts.env ? { ...agentEnv, ...opts.env } : agentEnv;
+    const env = winShims(opts.env ? { ...agentEnv, ...opts.env } : agentEnv);
     // With a time limit the command runs under a watchdog that kills the whole process tree, not just the shell:
     // a hung grandchild would otherwise keep holding the working folder (EPERM on Windows when it is removed).
     const r = opts.timeoutMs === undefined

@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import type { Target } from "./config.ts";
 import { git } from "./git.ts";
-import { advance, NETWORK_STOP, retry, SEALED_COMMIT, type Deps } from "./run.ts";
+import { runAgent } from "./agent.ts";
+import { freshCheck } from "./fresh.ts";
+import { gateWithRepairs, runCommands } from "./gate.ts";
+import { advance, NETWORK_STOP, retry, SEALED_COMMIT, sealedCommand, type Deps } from "./run.ts";
 import { defaultHome, listTasks, saveTask, type TaskRecord } from "./task.ts";
 
 export type BenchEntry = {
@@ -79,7 +82,7 @@ export function benchInit(target: string, repo: string, suiteFile: string, home 
 
 export type Outcome = "pass" | "fail" | "error";
 export type Replay = { runId: string; run: number; outcome: Outcome; repairRounds: number; turns: number; costUsd: number; minutes: number; reason?: string };
-export type Results = { lightsout: string; model: string; config: string; runs: number; finished?: boolean; replays: Replay[] };
+export type Results = { lightsout: string; model: string; config: string; runs: number; finished?: boolean; replays: Replay[]; /** Present when the bench also ran the plain Claude Code baseline. */ baseline?: Replay[] };
 
 const isInfra = (reason: string) => /hit your .*limit/i.test(reason) || NETWORK_STOP.test(reason);
 
@@ -140,6 +143,8 @@ export type BenchOptions = {
   model?: string;
   /** Continue the newest unfinished results file instead of starting a new one. */
   resume?: boolean;
+  /** Also give each Task to one plain Claude Code call (same model and budget; no sealed tests feedback, repair rounds or reviews) and report both. */
+  baseline?: boolean;
   home?: string;
   deps?: Deps;
   now?: Date;
@@ -164,6 +169,7 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
     runs,
     finished: false,
     replays: [],
+    ...(o.baseline ? { baseline: [] } : {}),
   };
   let stamp = (o.now ?? new Date()).toISOString().replace(/\D/g, "").slice(0, 17);
   if (o.resume) {
@@ -171,12 +177,14 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
     if (!found) throw new Error(`no unfinished bench to resume for ${o.name}`);
     const differs = (["lightsout", "model", "config"] as const).filter((k) => found.results[k] !== results[k]);
     if (found.results.runs !== runs) differs.push("runs" as never);
+    if (!!found.results.baseline !== !!o.baseline) differs.push("baseline" as never);
     if (differs.length) {
       throw new Error(`cannot resume ${found.stamp}.json: ${differs.join(", ")} differ from the stamps in the file, so the results would mix two configurations`);
     }
     stamp = found.stamp;
     // Keep finished replays; errors are rerun.
     results.replays = found.results.replays.filter((r) => r.outcome !== "error");
+    if (o.baseline) results.baseline = (found.results.baseline ?? []).filter((r) => r.outcome !== "error");
   }
   const runRoot = join(benchDir, stamp);
   const file = join(benchDir, `${stamp}.json`);
@@ -236,6 +244,17 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
     }
   }
 
+  if (results.baseline) {
+    const done = results.baseline;
+    for (const entry of entries) {
+      for (let n = 1; n <= runs; n++) {
+        if (done.some((r) => r.runId === entry.runId && r.run === n)) continue;
+        const id = runs > 1 ? `${entry.runId}-r${n}` : entry.runId;
+        done.push(baselineReplay({ entry, n, clone: join(runRoot, `${id}-baseline-clone`), target, deps: o.deps, sleep }));
+        save();
+      }
+    }
+  }
   results.finished = true;
   save();
   const prev = previousResults(benchDir, stamp);
@@ -251,6 +270,115 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
   const passes = counted.filter((r) => r.outcome === "pass").length;
   const sum = (f: (r: Replay) => number) => Math.round(counted.reduce((a, r) => a + f(r), 0) * 100) / 100;
   const lines = [...outcomeLines, `pass rate ${passes}/${counted.length}, cost $${sum((r) => r.costUsd)}, ${sum((r) => r.minutes)} minutes`];
+  if (results.baseline) lines.push(...baselineReport(entries, results.baseline, runs));
 
   return { lines, file, results };
+}
+
+/** The baseline prompt: the Task and the Target's instructions, nothing about sealed tests, repairs or reviews. */
+const baselinePrompt = (task: string, instructions: string) => `You are working unattended on one Task in this repository. Nobody will answer questions.
+
+## Task
+
+${task}
+${instructions ? `\n## Project instructions\n\n${instructions}\n` : ""}
+Commit your work. Never push.
+`;
+
+/**
+ * One plain Claude Code call on the Task, with the Target's model and the Task's whole budget, turns and time. No sealed
+ * tests, no repair rounds, no reviews. Then scored like a replay: the Gate, the sealed tests and the private check in a
+ * fresh checkout of the committed result.
+ */
+function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target: Target; deps: Deps | undefined; sleep: (ms: number) => void }): Replay {
+  const { entry, n, clone, target } = o;
+  const started = Date.now();
+  let slept = 0;
+  const out: Replay = { runId: entry.runId, run: n, outcome: "error", repairRounds: 0, turns: 0, costUsd: 0, minutes: 0 };
+  try {
+    rmSync(clone, { recursive: true, force: true, maxRetries: 3 }); // left by a killed attempt
+    cloneAt(target.path, entry.baseSha, clone);
+    const setup = runCommands(clone, target.setup);
+    if (!setup.ok) {
+      out.outcome = "fail";
+      out.reason = "setup failed";
+      return out;
+    }
+    const agent = o.deps?.agent ?? runAgent;
+    const issue = /^github:(\d+)$/.exec(entry.task.source)?.[1] ?? "";
+    const prompt = baselinePrompt(entry.task.body, target.instructions.replaceAll("{issue}", issue));
+    let left = target.caps.maxBudgetUsd;
+    let a = { ok: false, reason: "" };
+    for (let tries = 0; ; tries++) {
+      const r = agent({ cwd: clone, prompt, model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: left, timeoutMs: target.caps.wallMinutes * 60_000, plugins: target.plugins });
+      out.costUsd += r.costUsd;
+      out.turns += r.turns ?? 0;
+      left -= r.costUsd;
+      a = r;
+      if (r.ok || !isInfra(r.reason) || left <= 0 || tries >= 5) break;
+      const ms = (/hit your .*limit/i.test(r.reason) ? 60 : 10) * 60_000;
+      o.sleep(ms);
+      slept += ms;
+    }
+    out.costUsd = Math.round(out.costUsd * 1e6) / 1e6;
+    if (!a.ok) {
+      out.outcome = isInfra(a.reason) ? "error" : "fail";
+      out.reason = a.reason;
+      return out;
+    }
+    if (git(clone, ["status", "--porcelain"])) {
+      git(clone, ["add", "-A"]);
+      git(clone, ["commit", "-q", "-m", "chore: commit what the agent left uncommitted"]);
+    }
+    // The baseline never saw the sealed tests; they are put in only to score. A file of its own at that path is overwritten.
+    const files = target.sealed ? entry.sealed : [];
+    for (const f of files) {
+      mkdirSync(dirname(join(clone, f.path)), { recursive: true });
+      writeFileSync(join(clone, f.path), f.content);
+    }
+    if (files.length) {
+      git(clone, ["add", "-f", "--", ...files.map((f) => f.path)]);
+      git(clone, ["commit", "-q", "-m", SEALED_COMMIT]);
+    }
+    // The Gate the pipeline uses, with no repair rounds.
+    const gate = (o.deps?.gate ?? gateWithRepairs)({ cwd: clone, base: entry.baseSha, gate: target.gate, rounds: 0, repair: () => { throw new Error("no repair rounds in the baseline"); } });
+    if (!gate.ok) {
+      out.outcome = "fail";
+      out.reason = gate.reason || "the Gate failed";
+      return out;
+    }
+    const sealed = files.length ? { command: sealedCommand(target.sealed!.run, files.map((f) => f.path)), files } : undefined;
+    const checked = freshCheck({
+      worktree: clone, setup: target.setup, gate: target.gate, sealed,
+      privateCheck: target.privateCheck ? { command: target.privateCheck, base: entry.baseSha, sealedRun: sealed?.command ?? "" } : undefined,
+    });
+    out.outcome = checked.ok ? "pass" : "fail";
+    if (!checked.ok) out.reason = "the Gate, sealed tests or private check failed in a fresh checkout";
+  } catch (e) {
+    out.outcome = "error";
+    out.reason = (e as Error).message.split("\n")[0];
+  } finally {
+    out.minutes = Math.round(((Date.now() - started - slept) / 60_000) * 100) / 100;
+    try { rmSync(clone, { recursive: true, force: true, maxRetries: 3 }); } catch { /* nothing to keep */ }
+  }
+  return out;
+}
+
+/**
+ * The plain Claude Code numbers, added under the usual lines: one line per Task, then the totals over every run that
+ * gave a real answer (an infrastructure error is left out), with how many runs that is.
+ */
+function baselineReport(entries: BenchEntry[], base: Replay[], runs: number): string[] {
+  const lines: string[] = [];
+  for (const e of entries) {
+    const b = base.filter((r) => r.runId === e.runId);
+    lines.push(`${labelOf(e)} plain ${b.length ? summarize(b) : "-"}`);
+  }
+  const real = base.filter((r) => r.outcome !== "error");
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const sum = (f: (r: Replay) => number) => r2(real.reduce((a, r) => a + f(r), 0));
+  lines.push(`baseline: pass rate ${real.filter((r) => r.outcome === "pass").length}/${real.length}, cost $${sum((r) => r.costUsd)}, ${sum((r) => r.minutes)} minutes, ${runs} run${runs === 1 ? "" : "s"} per Task`);
+  lines.push(`runs: ${runs} per Task, ${entries.length} Task${entries.length === 1 ? "" : "s"}; one plain Claude Code call per run (same model and budget, no sealed tests feedback, repair rounds or reviews)`);
+  lines.push("Note: the suite holds only Tasks lightsout already merged, which favours lightsout.");
+  return lines;
 }

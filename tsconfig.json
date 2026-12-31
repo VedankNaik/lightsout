@@ -11,5 +11,5 @@
     "types": ["node"]
   },
   "include": ["src"],
-  "exclude": ["src/**/*.sealed.test.ts"]
+  "exclude": ["src/**/*.sealed.test.ts", "src/bench-baseline.test.ts"]
 }

@@ -65,7 +65,7 @@ const replyText = (rec: TaskRecord): string =>
   : rec.reply ?? "";
 
 /** The one place the sealed command line is built from the target's `run` template. */
-function sealedCommand(run: string, paths: string[]): string {
+export function sealedCommand(run: string, paths: string[]): string {
   return run.replaceAll("{files}", paths.map((p) => `"${p}"`).join(" "));
 }
 

@@ -110,7 +110,7 @@ if (command === "bench") {
   const isInit = targetName === "--init" || words[0] === "--init";
   const name = targetName === "--init" ? words[0] : words[0] === "--init" ? words[1] : targetName;
   if (!name || name.startsWith("--")) {
-    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--resume]\n       pnpm lightsout bench --init <target>");
+    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--resume] [--baseline]\n       pnpm lightsout bench --init <target>");
     process.exit(2);
   }
   if (!isInit) {
@@ -128,7 +128,7 @@ if (command === "bench") {
       const suiteFile = join(root, "targets", `${name}.bench.json`);
       const target = loadRunnableTarget(configFile);
       if (!existsSync(suiteFile)) throw new Error(`no suite at ${suiteFile}; run: pnpm lightsout bench --init ${name}`);
-      const { lines, file } = benchRun({ name, target, suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume") });
+      const { lines, file } = benchRun({ name, target, suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume"), baseline: words.includes("--baseline") });
       console.log(`${lines.join("\n")}\nWrote ${file}`);
     } catch (e) {
       console.error((e as Error).message);
@@ -267,7 +267,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       "       pnpm lightsout report <target> [--days <n>]  (reverts = `git revert` commits only; a hand-written fix PR doesn't count)",
       "       pnpm lightsout init <target> <path>",
       "       pnpm lightsout bench --init <target>",
-      "       pnpm lightsout bench <target> [--runs <k>] [--model <id>]",
+      "       pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--baseline]",
     ].join("\n"),
   );
   process.exit(2);
