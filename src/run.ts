@@ -706,7 +706,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   };
   let outcome: Outcome = "failed";
   let removed = false;
-  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, stallMs: (target.caps.stallMinutes ?? 15) * 60_000, plugins: target.plugins };
+  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, stallMs: target.caps.stallMinutes * 60_000, plugins: target.plugins };
 
   while (rec.state !== "done" && rec.state !== "stopped" && rec.state !== "waiting") {
     if (rec.state === "intake") {

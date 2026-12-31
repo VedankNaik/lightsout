@@ -61,7 +61,7 @@ function run(repairLf: string) {
     issues: () => [],
     issueState: () => "CLOSED",
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, hold: [], notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 1 }, sealed: { run: "node {files}", instructions: "", mutants: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: false, hold: [], notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, stallMinutes: 15, repairRounds: 1 }, sealed: { run: "node {files}", instructions: "", mutants: 0 } } as Target;
   const rec = start("t", target, "Add a thing", home, deps);
   advance(rec, target, home, deps);
   const show = (f: string) => git(repo, ["show", `${rec.branch}:${f}`]);

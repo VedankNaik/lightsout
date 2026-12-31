@@ -90,6 +90,7 @@ if (import.meta.main) {
     if (!(stallMs > 0) || pending.size > 0) return;
     stallTimer = setTimeout(() => {
       stalled = true;
+      console.error(`agent stalled: no event for ${stallMs / 60_000} minutes`);
       if (child.pid) killTree(child.pid);
     }, stallMs);
   };
