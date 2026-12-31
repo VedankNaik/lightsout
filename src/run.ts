@@ -104,7 +104,7 @@ const gateOn = (t: Target) => t.gate.some((c) => c.trim() !== "");
 /** "The Gate and sealed tests passed on the retry", naming only the checks that are configured. */
 export function checksPassed(t: Target, hasSealed: boolean, where: string): string {
   const names = [gateOn(t) ? "Gate" : "", hasSealed ? "sealed tests" : ""].filter(Boolean);
-  if (!names.length) return "No Gate or sealed tests are configured, so none passed";
+  if (!names.length) return "No checks were configured for this Task, so nothing was verified";
   return `The ${names.join(" and ")} passed ${where}`;
 }
 /** The PR sentence about the fresh run in a clean checkout, built from the checks that ran there. */
@@ -114,7 +114,7 @@ export function freshSentence(t: Target, hasSealed: boolean): string {
   const priv = t.privateCheck ? "the private check accepted the change" : "";
   const checks = names.length ? `The ${names.join(" and ")} also passed in a clean checkout of the committed HEAD${again}` : "";
   if (checks) return checks + (priv ? `, and ${priv}` : "") + ".";
-  return priv ? `In a clean checkout of the committed HEAD${again}, ${priv}.` : `No Gate or sealed tests ran in a clean checkout of the committed HEAD${again}.`;
+  return priv ? `In a clean checkout of the committed HEAD${again}, ${priv}.` : `No checks ran in a clean checkout of the committed HEAD${again}.`;
 }
 
 /** The seal state: sealed tests written by a separate agent in a scratch worktree at the base ref. Returns the reason to stop, or "" when `rec.sealed` is saved. The scratch worktree is always removed. */
