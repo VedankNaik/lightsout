@@ -9,6 +9,9 @@ function words(command: string): string[] {
   return [...command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? "");
 }
 
+const pluginFolders = z.array(z.string().refine((p) => isAbsolute(p) && existsSync(p), { error: (i) => `plugin folder not found (absolute path needed): ${i.input}` }));
+const StageSettings = z.object({ model: z.string().optional(), plugins: pluginFolders.optional() });
+
 export const Target = z.object({
   path: z.string(),
   base: z.string().default("main"),
@@ -47,7 +50,9 @@ export const Target = z.object({
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),
   // Claude Code plugin folders for every agent call (ADR 0013). The Target opts in; lightsout assumes none.
-  plugins: z.array(z.string().refine((p) => isAbsolute(p) && existsSync(p), { error: (i) => `plugin folder not found (absolute path needed): ${i.input}` })).default([]),
+  plugins: pluginFolders.default([]),
+  // Optional per-stage model and plugins; each falls back to the Target's own. A stage `plugins` list replaces the Target's (an empty list means none).
+  stages: z.object({ seal: StageSettings.optional(), build: StageSettings.optional(), review: StageSettings.optional() }).optional(),
   notify: z.array(Channel).default(process.platform === "win32" ? [{ kind: "toast", on: ["waiting", "done", "stopped"] }] : []),
   ask: z.object({ timeoutHours: z.number().positive().default(8) }).prefault({}),
   // maxBudgetUsd covers the whole Task, all agent calls together; each call gets what is left.
@@ -92,4 +97,10 @@ export function loadRunnableTarget(file: string): Target {
   const target = loadTarget(file);
   if (!target.gate.some((c) => c.trim() !== "")) throw new Error(`${file}: "gate" needs at least one non-blank command; without one nothing is checked before delivery`);
   return target;
+}
+
+/** The model and plugins for a stage: the stage's own setting, else the Target's. */
+export function stageSettings(target: Pick<Target, "model" | "plugins" | "stages">, stage: "seal" | "build" | "review"): { model: string; plugins: string[] } {
+  const s = target.stages?.[stage];
+  return { model: s?.model ?? target.model, plugins: s?.plugins ?? target.plugins };
 }

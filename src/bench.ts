@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Target } from "./config.ts";
+import { stageSettings, type Target } from "./config.ts";
 import { git } from "./git.ts";
 import { runAgent } from "./agent.ts";
 import { freshCheck } from "./fresh.ts";
@@ -160,7 +160,9 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
   const entries: BenchEntry[] = JSON.parse(readFileSync(o.suiteFile, "utf8"));
   const benchDir = join(home, "bench", o.name);
   const model = o.model ?? o.target.model;
-  const target: Target = { ...o.target, model };
+  // --model compares one model across the pipeline, so it replaces any per-stage model too.
+  const stages = o.model && o.target.stages ? Object.fromEntries(Object.entries(o.target.stages).map(([k, v]) => [k, { ...v, model: undefined }])) : o.target.stages;
+  const target: Target = { ...o.target, model, stages };
   const outcomeLines: string[] = [];
   const results: Results = {
     lightsout: git(o.root, ["rev-parse", "HEAD"]),
@@ -310,7 +312,7 @@ function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target
     let left = target.caps.maxBudgetUsd;
     let a = { ok: false, reason: "" };
     for (let tries = 0; ; tries++) {
-      const r = agent({ cwd: clone, prompt, model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: left, timeoutMs: target.caps.wallMinutes * 60_000, plugins: target.plugins });
+      const r = agent({ cwd: clone, prompt, maxTurns: target.caps.maxTurns, maxBudgetUsd: left, timeoutMs: target.caps.wallMinutes * 60_000, ...stageSettings(target, "build") });
       out.costUsd += r.costUsd;
       out.turns += r.turns ?? 0;
       left -= r.costUsd;

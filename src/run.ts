@@ -4,7 +4,7 @@ import { withTargetLock } from "./lock.ts";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readOutput, runAgent, type AgentRun } from "./agent.ts";
-import type { Target } from "./config.ts";
+import { stageSettings, type Target } from "./config.ts";
 import { deliver, isAzureRemote, mergePr, prBody, prChecks, prState, readyPr } from "./delivery.ts";
 import { tidyFiles } from "./tidy.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
@@ -788,7 +788,9 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   };
   let outcome: Outcome = "failed";
   let removed = false;
-  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, plugins: target.plugins };
+  const agentOpts = { cwd: worktree, prompt: "", maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, ...stageSettings(target, "build") };
+  const sealOpts = { ...agentOpts, ...stageSettings(target, "seal") };
+  const reviewOpts = { ...agentOpts, ...stageSettings(target, "review") };
 
   while (rec.state !== "done" && rec.state !== "stopped" && rec.state !== "waiting") {
     if (rec.state === "intake") {
@@ -797,7 +799,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       if (!setup.ok) outcome = stop("setup failed, see setup.log");
       else setState(rec, target.sealed && !rec.sealed ? "seal" : !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "seal") {
-      const reason = timedStage(rec, "seal", () => seal(rec, target, home, deps, agentOpts));
+      const reason = timedStage(rec, "seal", () => seal(rec, target, home, deps, sealOpts));
       if (reason) outcome = stop(reason, "stopped");
       else setState(rec, !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "plan") {
@@ -924,7 +926,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           privateCheck: target.privateCheck ? {command:target.privateCheck,base:refSha(worktree,rec.syncedBase ?? base),sealedRun:sealed?.command ?? "", env} : undefined,
           review: reviews && dir && head ? cwd => {
             log(home, rec, "verify: " + reviews.map(r => r.name).join(", "));
-            return timedStage(rec, "review", () => reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:agentOpts }));
+            return timedStage(rec, "review", () => reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:reviewOpts }));
           } : undefined,
         });
       });
@@ -1029,7 +1031,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         }
       }
       if (canMerge && reviewable && rec.mergeHeld) {
-        const review = timedStage(rec, "heldPr", () => reviewHeld(rec, target, home, deps, agentOpts, reviewable.reason, reviewable.diff));
+        const review = timedStage(rec, "heldPr", () => reviewHeld(rec, target, home, deps, reviewOpts, reviewable.reason, reviewable.diff));
         const num = /(\d+)\/?$/.exec(rec.pr!)?.[1];
         const postOnPr = (text: string) => {
           try {
