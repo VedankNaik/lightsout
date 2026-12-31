@@ -5,7 +5,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readOutput, runAgent, type AgentRun } from "./agent.ts";
 import type { Target } from "./config.ts";
-import { deliver, isAzureRemote, mergePr, prBody, prChecks, readyPr } from "./delivery.ts";
+import { deliver, isAzureRemote, mergePr, prBody, prChecks, prState, readyPr } from "./delivery.ts";
 import { tidyFiles } from "./tidy.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { mutationRun, mutationSection } from "./mutate.ts";
@@ -218,8 +218,8 @@ function reviewHeld(rec: TaskRecord, target: Target, home: string, deps: Deps, a
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; ready?: typeof readyPr; checks?: typeof prChecks; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers };
-const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, ready: readyPr, checks: prChecks, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; ready?: typeof readyPr; state?: typeof prState; checks?: typeof prChecks; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers };
+const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, ready: readyPr, state: prState, checks: prChecks, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
 
 const inFlight = new Set<Promise<void>>();
 /** Wait for pings still on their way. The CLI calls this once before it exits; the run flow never does. */
@@ -509,8 +509,9 @@ export function resume(rec: TaskRecord, target: Target, reply: string, home = jo
 /** Put a stopped Task back in the state it stopped in; the next `advance` continues there, with worktree, branch, session and cost kept. A build that stopped on a missing or invalid result takes the saved agent.json if it parses now. */
 export function retry(rec: TaskRecord, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
   if (rec.state !== "stopped") throw new Error(`Task ${rec.runId} is not stopped (${rec.state})`);
-  if (!existsSync(rec.worktree)) throw new Error(`Task ${rec.runId} cannot retry: its worktree is gone (${rec.worktree})`);
   const from = rec.history.at(-2)?.state ?? "intake";
+  // A delivered Task only has to finish: its PR exists and the branch holds the work.
+  if (!existsSync(rec.worktree) && !(from === "ship" && rec.pr)) throw new Error(`Task ${rec.runId} cannot retry: its worktree is gone (${rec.worktree})`);
   const o = { home, target, deps };
   setState(rec, from, o, { reason: undefined, retriedAfter: rec.reason, resultStale: from === "verify" && rec.repairedResult ? true : undefined });
   if (from === "build") {
@@ -891,8 +892,9 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       setState(rec, "ship", o);
     } else if (rec.state === "ship") {
       const issue = issueOf(rec.task);
+      const resumedPr = rec.pr; // set when an earlier attempt delivered and then died
       let syncHold: string | undefined = rec.syncError ? `not synced with the base: ${rec.syncError}` : undefined;
-      if (rec.syncedBase && !rec.syncError) {
+      if (rec.syncedBase && !rec.syncError && !resumedPr) {
         // The base may have moved while verify ran: check the merged result again, up to 2 times.
         const err = fetchBase(worktree);
         let now = "";
@@ -910,9 +912,9 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           syncHold = "base kept moving during verify";
         }
       }
-      outcome = Number(git(worktree, ["rev-list", "--count", `${base}..HEAD`])) > 0 ? "committed" : "no-changes";
+      outcome = resumedPr || Number(git(worktree, ["rev-list", "--count", `${base}..HEAD`])) > 0 ? "committed" : "no-changes";
       try {
-        if (outcome === "committed" && target.delivery !== "commit") {
+        if (outcome === "committed" && target.delivery !== "commit" && !resumedPr) {
           checkIssue(target,rec.task,deps);
           rec.head = refSha(worktree,"HEAD");
           if (target.reviews && (!rec.review || rec.review.head !== rec.head || rec.review.base !== rec.syncedBase)) throw new Error("No approval for the current revision and base");
@@ -924,21 +926,32 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body: (rec.review?.notes ?? "") + body });
           log(home, rec, `ship: delivered ${rec.pr ?? rec.branch}`);
+          saveTask(rec, home); // a crash from here on must not lose the PR
         }
       } catch (e) {
         outcome = stop(`delivery failed: ${msg(e)}`);
         continue;
       }
-      const canMerge = target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);
+      if (resumedPr) {
+        const st = deps.state ?? (deps.merge === mergePr ? prState : undefined);
+        if (st?.(target.path, resumedPr) === "MERGED") {
+          rec.merged = true;
+          rec.mergePending = undefined;
+          rec.mergeError = undefined;
+          log(home, rec, "ship: the PR was already merged");
+        }
+      }
+      const canMerge = !rec.merged && target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);
       // Risky changes (dependencies, CI, agent instructions, removed tests) get a person's look first; list them before the worktree goes.
+      const gitHere = existsSync(worktree) ? worktree : target.path; // worktrees share the repository's objects
       let reviewable: { reason: string; diff: string } | undefined;
       if (canMerge) {
         try {
-          const files = parseNameStatus(git(worktree, ["diff", "--name-status", "-z", rec.syncedBase ?? base, rec.head!]));
+          const files = parseNameStatus(git(gitHere, ["diff", "--name-status", "-z", rec.syncedBase ?? base, rec.head!]));
           const reason = mergeHoldReason(files, target.hold);
           rec.mergeHeld = syncHold ?? reason;
           // ADR 0016: an agent reviews a hold from the files only, never one from the sync, and never a change to CI or agent instructions.
-          if (!syncHold && reason && !humanOnlyFiles(files).length) reviewable = { reason, diff: git(worktree, ["diff", `${rec.syncedBase ?? base}..${rec.head!}`]) };
+          if (!syncHold && reason && !humanOnlyFiles(files).length) reviewable = { reason, diff: git(gitHere, ["diff", `${rec.syncedBase ?? base}..${rec.head!}`]) };
         } catch (e) {
           rec.mergeHeld = `could not list the changed files: ${msg(e)}`;
         }
