@@ -1,6 +1,13 @@
 export type ChangedFile = { status: string; path: string; /** Old path of a rename or copy. */ from?: string };
 
-const DEPENDENCY_FILES = new Set(["package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb"]);
+const DEPENDENCY_FILES = new Set([
+  "package.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb", "bun.lock", "npm-shrinkwrap.json",
+  "requirements.txt", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", "pdm.lock",
+  "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile",
+  "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "packages.lock.json", "Directory.Packages.props",
+  "mix.exs", "mix.lock", "Package.swift", "Package.resolved", "pubspec.yaml", "pubspec.lock",
+]);
+const DEPENDENCY_PATTERNS = [/^requirements.*\.txt$/, /\.(csproj|fsproj|vbproj)$/];
 const CONFIG_FILES = new Set(["pytest.ini", "conftest.py", "setup.cfg", "tox.ini", "pyproject.toml"]);
 const CONFIG_PATTERNS = [/^(vitest|jest|playwright)\.config\./, /^vitest\.workspace\./, /^tsconfig.*\.json$/, /^\.mocharc/, /^\.eslintrc/, /^eslint\.config\./];
 const AGENT_FILES = new Set(["CLAUDE.md", "AGENTS.md"]);
@@ -64,7 +71,7 @@ export function mergeHoldReason(files: ChangedFile[], hold: string[] = []): stri
       const segments = p.split("/");
       const name = segments.at(-1)!;
       const add = (i: number) => { if (!reasons[i]![1].includes(path)) reasons[i]![1].push(path); };
-      if (DEPENDENCY_FILES.has(name)) add(0);
+      if (DEPENDENCY_FILES.has(name) || DEPENDENCY_PATTERNS.some((r) => r.test(name))) add(0);
       if (isCi(p)) add(1);
       if (isAgentFile(p)) add(2);
       if (status.startsWith("D") && (name.includes(".test.") || name.includes(".spec.") || segments.slice(0, -1).some((s) => s === "test" || s === "tests"))) add(3);
