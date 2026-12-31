@@ -41,6 +41,8 @@ const TaskRecord = z.object({
   /** `run --plan` / `--no-plan`: this Task's plan gate, overriding the Target's `planGate`. */
   plan: z.boolean().optional(),
   costUsd: z.number(),
+  /** Calls whose cost was unknown (timed out); each was counted in `costUsd` at its full remaining budget. */
+  unknownCostCalls: z.number().optional(),
   /** `costUsd` spent per local day (YYYY-MM-DD), for the daily limit. Older records lack it; see `spentOnDay`. */
   costByDay: z.record(z.string(), z.number()).optional(),
   /** Last `total_cost_usd` seen per agent session; a resumed session reports its running total, so a run's own cost is the difference. */
