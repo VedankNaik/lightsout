@@ -55,6 +55,8 @@ export const Target = z.object({
       maxBudgetUsd: z.number().positive().default(15),
       wallMinutes: z.number().positive().default(120),
       repairRounds: z.number().int().nonnegative().default(2),
+      // Time limit for each setup, Gate and sealed-test command (default 30 minutes, see commandLimitMs); a command that runs longer is killed with everything it started.
+      commandMinutes: z.number().positive().optional(),
     })
     .prefault({}),
 }).superRefine((t, ctx) => {
@@ -89,3 +91,6 @@ export function loadRunnableTarget(file: string): Target {
   if (!target.gate.some((c) => c.trim() !== "")) throw new Error(`${file}: "gate" needs at least one non-blank command; without one nothing is checked before delivery`);
   return target;
 }
+
+/** Time limit in ms for each setup, Gate and sealed-test command: caps.commandMinutes, 30 minutes when unset. */
+export const commandLimitMs = (caps: { commandMinutes?: number }) => (caps.commandMinutes ?? 30) * 60_000;
