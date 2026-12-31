@@ -25,17 +25,60 @@ mkdirSync(noGh, { recursive: true });
 
 const ghTokens = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"];
 
-// What the agent and the Gate commands run with: no GitHub token, an empty gh config folder and no git credential helper,
-// so neither `gh` nor an HTTPS push is signed in as the user. lightsout's own git/gh/az calls keep gitEnv.
-export const agentEnv: NodeJS.ProcessEnv = {
-  ...Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !ghTokens.includes(k.toUpperCase()))),
-  GH_CONFIG_DIR: noGh,
-  GIT_TERMINAL_PROMPT: "0",
-  GCM_INTERACTIVE: "never",
-  GIT_CONFIG_COUNT: "3",
-  GIT_CONFIG_KEY_2: "credential.helper",
-  GIT_CONFIG_VALUE_2: "",
+// What tools need to run, matched case-insensitively (Windows env names vary in case). Everything else of the shell that
+// started lightsout stays out unless the Target names it in `passEnv`. This limits accidental exposure only: the agent runs as the user (ADR 0008).
+const passNames = [
+  // Search path, shell, home, temp and user
+  "PATH", "PATHEXT", "COMSPEC", "SHELL", "HOME", "HOMEDRIVE", "HOMEPATH", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+  "TEMP", "TMP", "TMPDIR", "USER", "USERNAME", "LOGNAME", "USERDOMAIN", "COMPUTERNAME",
+  // Windows system folders and platform
+  "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
+  "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "OS", "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
+  // Locale, time zone, terminal (GIT_AUTHOR_* and GIT_COMMITTER_* below carry the commit identity)
+  "LANG", "LANGUAGE", "TZ", "TERM", "COLORTERM", "NO_COLOR", "FORCE_COLOR",
+  // Proxies and certificates, which installs and Claude Code need behind a corporate network
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+  // Claude Code's own config folder and the cloud-provider switches it signs in with
+  "CLAUDE_CONFIG_DIR", "AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "GOOGLE_APPLICATION_CREDENTIALS",
+  "CLOUD_ML_REGION", "ANTHROPIC_VERTEX_PROJECT_ID",
+];
+const passPrefixes = ["LC_", "XDG_", "ANTHROPIC_", "CLAUDE_CODE_", "GIT_AUTHOR_", "GIT_COMMITTER_"];
+
+/** Whether `name` is on the default list. */
+const isDefaultPass = (name: string): boolean => {
+  const u = name.toUpperCase();
+  return passNames.includes(u) || passPrefixes.some((p) => u.startsWith(p));
 };
+
+/**
+ * What the agent and the setup and Gate commands run with: a short list of variables tools need plus the names the Target
+ * passes (`passEnv`), no GitHub token (unless named), an empty gh config folder and no git credential helper, so neither
+ * `gh` nor an HTTPS push is signed in as the user. lightsout's own git/gh/az calls keep gitEnv.
+ */
+export function agentEnvFor(passEnv: readonly string[] = []): NodeJS.ProcessEnv {
+  const named = new Set(passEnv.map((n) => n.toUpperCase()));
+  const kept = Object.entries(process.env).filter(([k]) => {
+    const u = k.toUpperCase();
+    return named.has(u) || (isDefaultPass(k) && !ghTokens.includes(u));
+  });
+  return {
+    ...Object.fromEntries(kept),
+    GH_CONFIG_DIR: noGh,
+    GIT_TERMINAL_PROMPT: "0",
+    GCM_INTERACTIVE: "never",
+    GIT_CONFIG_COUNT: "3",
+    GIT_CONFIG_KEY_0: "core.autocrlf",
+    GIT_CONFIG_VALUE_0: "false",
+    GIT_CONFIG_KEY_1: "core.hooksPath",
+    GIT_CONFIG_VALUE_1: noHooks,
+    GIT_CONFIG_KEY_2: "credential.helper",
+    GIT_CONFIG_VALUE_2: "",
+  };
+}
+
+/** agentEnvFor with no extra names. */
+export const agentEnv: NodeJS.ProcessEnv = agentEnvFor();
 
 /**
  * A git config file's entries as git itself parses them, without `branch.*`. Pushing or deleting a branch (by lightsout,

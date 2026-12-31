@@ -46,6 +46,8 @@ export const Target = z.object({
   model: z.string().default("claude-sonnet-5-5"),
   // Claude Code plugin folders for every agent call (ADR 0013). The Target opts in; lightsout assumes none.
   plugins: z.array(z.string().refine((p) => isAbsolute(p) && existsSync(p), { error: (i) => `plugin folder not found (absolute path needed): ${i.input}` })).default([]),
+  // Names of environment variables to pass to the agent, setup and Gate commands on top of the short default list.
+  passEnv: z.array(z.string().min(1)).optional(),
   notify: z.array(Channel).default(process.platform === "win32" ? [{ kind: "toast", on: ["waiting", "done", "stopped"] }] : []),
   ask: z.object({ timeoutHours: z.number().positive().default(8) }).prefault({}),
   // maxBudgetUsd covers the whole Task, all agent calls together; each call gets what is left.

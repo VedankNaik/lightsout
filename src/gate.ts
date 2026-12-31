@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type { AgentRun } from "./agent.ts";
 import { tidyFiles } from "./tidy.ts";
-import { agentEnv } from "./git.ts";
+import { agentEnvFor } from "./git.ts";
 
 /** Runs shell commands in cwd, stopping at the first failure. `status` is the exit code of the failing (or last) command; null when it was killed or never started. */
 const WATCHDOG_TIMEOUT_STATUS = 197;
@@ -16,11 +16,12 @@ c.on("error", () => process.exit(1));
 c.on("exit", (code, sig) => { clearTimeout(t); process.exit(code === null ? (sig ? 1 : 0) : code); });
 `;
 
-export function runCommands(cwd: string, commands: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): { ok: boolean; output: string; status: number | null } {
+export function runCommands(cwd: string, commands: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number; passEnv?: string[] } = {}): { ok: boolean; output: string; status: number | null } {
   let output = "";
   let status: number | null = 0;
+  const base = agentEnvFor(opts.passEnv);
   for (const command of commands) {
-    const env = opts.env ? { ...agentEnv, ...opts.env } : agentEnv;
+    const env = opts.env ? { ...base, ...opts.env } : base;
     // With a time limit the command runs under a watchdog that kills the whole process tree, not just the shell:
     // a hung grandchild would otherwise keep holding the working folder (EPERM on Windows when it is removed).
     const r = opts.timeoutMs === undefined
@@ -47,20 +48,22 @@ export function gateWithRepairs(o: {
   /** Ref the Run started from; files changed since it are stripped of a leading BOM before each Gate. */
   base: string;
   gate: string[];
+  /** Extra environment variable names the Target passes on. */
+  passEnv?: string[];
   rounds: number;
   sessionId?: string;
   repair: (prompt: string, sessionId: string) => AgentRun;
 }): { ok: boolean; output: string; reason: string } {
   let sessionId = o.sessionId;
   tidyFiles(o.cwd, o.base);
-  let g = runCommands(o.cwd, o.gate);
+  let g = runCommands(o.cwd, o.gate, { passEnv: o.passEnv });
   for (let round = 1; !g.ok && round <= o.rounds; round++) {
     if (!sessionId) return { ...g, reason: "Gate failed and the agent has no session to resume" };
     const a = o.repair(repairPrompt(g.output), sessionId);
     if (!a.ok) return { ...g, reason: `repair round ${round}: ${a.reason}` };
     sessionId = a.sessionId ?? sessionId;
     tidyFiles(o.cwd, o.base);
-    g = runCommands(o.cwd, o.gate);
+    g = runCommands(o.cwd, o.gate, { passEnv: o.passEnv });
   }
   return { ...g, reason: g.ok ? "" : "Gate still failing after the repair rounds" };
 }

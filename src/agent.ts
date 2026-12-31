@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { TIMEOUT_EXIT } from "./agent-runner.ts";
-import { agentEnv } from "./git.ts";
+import { PASS_ENV, TIMEOUT_EXIT } from "./agent-runner.ts";
 
 const runner = fileURLToPath(new URL("./agent-runner.ts", import.meta.url));
 
@@ -67,6 +66,8 @@ export function runAgent(o: {
   jsonSchema?: object;
   /** Plugin folders the Target opted in to. */
   plugins?: string[];
+  /** Extra environment variable names the Target passes on. */
+  passEnv?: string[];
   /** Where tool calls go as Activities: the Target's feed in home, each line starting with prefix. */
   feed?: { home: string; target: string; prefix: string };
 }): AgentRun {
@@ -80,9 +81,8 @@ export function runAgent(o: {
     maxBuffer: 64 * 1024 * 1024,
     // Backstop only: the wrapper should always exit first.
     timeout: o.timeoutMs + 120_000,
-    // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
-    // The user's own sessions on this Target share the per-repo auto memory; builds must not read or write it.
-    env: { ...agentEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+    // The wrapper keeps lightsout's own environment; it narrows what claude gets (agent-runner.ts, PASS_ENV).
+    env: { ...process.env, [PASS_ENV]: JSON.stringify(o.passEnv ?? []) },
   });
   const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
   if (r.error) return { ...base, ok: false, reason: r.error.message };

@@ -124,7 +124,7 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
   const scratch = join(home, "worktrees", rec.target, `${rec.runId}-seal`);
   try {
     git(target.path, ["worktree", "add", "-q", "--detach", scratch, rec.base]);
-    const setup = runCommands(scratch, target.setup);
+    const setup = runCommands(scratch, target.setup, { passEnv: target.passEnv });
     writeFileSync(join(rec.runDir, "sealed.log"), setup.output);
     if (!setup.ok) return "setup failed in the sealed scratch worktree, see sealed.log";
     const prompt = sealPrompt(rec.task.body, target.instructions, sealed.instructions ?? "");
@@ -149,7 +149,7 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
       copyFileSync(abs, dest);
       out.push({ path: rel.replaceAll("\\", "/"), sha256: createHash("sha256").update(readFileSync(abs)).digest("hex") });
     }
-    const run = runCommands(scratch, [sealedCommand(sealed.run, out.map((f) => f.path))]);
+    const run = runCommands(scratch, [sealedCommand(sealed.run, out.map((f) => f.path))], { passEnv: target.passEnv });
     writeFileSync(join(rec.runDir, "sealed.log"), run.output);
     if (run.ok) return "sealed tests pass before any change, so they test nothing";
     rec.sealed = out;
@@ -386,7 +386,7 @@ function runSealed(home: string, rec: TaskRecord, target: Target, worktree: stri
       copied.push(f.path);
       if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
     }
-    const run = runCommands(worktree, [sealedCommand(target.sealed!.run, files)]);
+    const run = runCommands(worktree, [sealedCommand(target.sealed!.run, files)], { passEnv: target.passEnv });
     writeFileSync(join(runDir, "sealed.log"), run.output);
     return { ...run, reason: "" };
   };
@@ -739,11 +739,11 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   };
   let outcome: Outcome = "failed";
   let removed = false;
-  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, plugins: target.plugins };
+  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, plugins: target.plugins, passEnv: target.passEnv };
 
   while (rec.state !== "done" && rec.state !== "stopped" && rec.state !== "waiting") {
     if (rec.state === "intake") {
-      const setup = runCommands(worktree, target.setup);
+      const setup = runCommands(worktree, target.setup, { passEnv: target.passEnv });
       writeFileSync(join(runDir, "setup.log"), setup.output);
       if (!setup.ok) outcome = stop("setup failed, see setup.log");
       else setState(rec, target.sealed && !rec.sealed ? "seal" : !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
@@ -840,6 +840,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         cwd: worktree,
         base,
         gate: target.gate,
+        passEnv: target.passEnv,
         rounds: Math.max(0, target.caps.repairRounds - synced.rounds),
         sessionId: rec.sessionId,
         repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
@@ -870,7 +871,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         const head = reviews && refSha(worktree, "HEAD");
         const env = dir && head ? { LIGHTSOUT_EVIDENCE: dir, LIGHTSOUT_ISSUE: issueOf(rec.task) ?? "", LIGHTSOUT_HEAD: head } : undefined;
         const sealed = target.sealed && rec.sealed?.length ? { command: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), files: rec.sealed } : undefined;
-        return freshCheck({ worktree, setup:target.setup, gate:target.gate, sealed,
+        return freshCheck({ worktree, passEnv: target.passEnv, setup:target.setup, gate:target.gate, sealed,
           privateCheck: target.privateCheck ? {command:target.privateCheck,base:refSha(worktree,rec.syncedBase ?? base),sealedRun:sealed?.command ?? "", env} : undefined,
           review: reviews && dir && head ? cwd => {
             log(home, rec, "verify: " + reviews.map(r => r.name).join(", "));
@@ -905,7 +906,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       }
       if (target.sealed && rec.sealed?.length && (target.sealed.mutants ?? 10) > 0) {
         try {
-          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
+          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, passEnv: target.passEnv, sealedCommand: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
         } catch (e) {
           log(home, rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
         }

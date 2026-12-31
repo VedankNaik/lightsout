@@ -31,6 +31,7 @@ export function freshCheck(o: {
   worktree: string;
   setup: string[];
   gate: string[];
+  passEnv?: string[];
   sealed?: { command: string; files: { path: string; sha256: string }[] };
   /** ADR 0006: the Target's private check; runs last, only when everything else passed. */
   privateCheck?: { command: string; base: string; sealedRun: string; env?: NodeJS.ProcessEnv };
@@ -42,7 +43,7 @@ export function freshCheck(o: {
     git(o.worktree, ["worktree", "add", "-q", "--detach", path, "HEAD"]);
     let output = "";
     const run = (commands: string[]) => {
-      const r = runCommands(path, commands);
+      const r = runCommands(path, commands, { passEnv: o.passEnv });
       output += r.output;
       return r.ok;
     };
@@ -58,7 +59,7 @@ export function freshCheck(o: {
       ok = ok && run([o.sealed.command]);
     }
     if (ok && o.privateCheck) {
-      const r = runCommands(path, [o.privateCheck.command], { env: { ...o.privateCheck.env, LIGHTSOUT_BASE: o.privateCheck.base, LIGHTSOUT_SEALED_RUN: o.privateCheck.sealedRun }, timeoutMs: PRIVATE_CHECK_TIMEOUT_MS });
+      const r = runCommands(path, [o.privateCheck.command], { passEnv: o.passEnv, env: { ...o.privateCheck.env, LIGHTSOUT_BASE: o.privateCheck.base, LIGHTSOUT_SEALED_RUN: o.privateCheck.sealedRun }, timeoutMs: PRIVATE_CHECK_TIMEOUT_MS });
       output += r.output;
       // cmd.exe answers a missing program with exit 1, which must not pass for a repair.
       const missingProgram = /is not recognized as an internal or external command|command not found/i.test(r.output);
