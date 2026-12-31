@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { withTargetLock } from "./lock.ts";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readOutput, runAgent, type AgentRun } from "./agent.ts";
@@ -531,6 +532,10 @@ export function shouldStopWatching(idleRounds: number): boolean {
 
 /** One watch round: resume every waiting Task of the target that has a reply, one at a time. A Task that errors is skipped, never fatal. Then, if the target has `pickup`, start the next ready tickets. Returns the round's line and whether it was idle. */
 export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date(), room = Infinity): { line: string; idle: boolean; started: string[] } {
+  return withTargetLock(targetName, home, () => watchRoundLocked(targetName, target, home, deps, now, room));
+}
+
+function watchRoundLocked(targetName: string, target: Target, home: string, deps: Deps, now: Date, room: number): { line: string; idle: boolean; started: string[] } {
   stopInterrupted(targetName, home);
   const waiting = listTasks(targetName, home).filter((r) => r.state === "waiting");
   const resumed: string[] = [];
