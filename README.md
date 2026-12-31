@@ -4,8 +4,8 @@ lightsout takes a **Task** (one ticket-sized piece of software work) and finishe
 
 ## Set up a Target
 
-1. Copy [`targets/example.json`](targets/example.json) to `targets/<name>.json`.
-2. Set `path` to the Target's local checkout, and adjust `base`, `instructions`, `model` and `caps`.
+1. Run `pnpm lightsout init <name> <path>`. It writes `targets/<name>.json` for the checkout at `<path>`, with a Gate filled in where it can tell. Or copy [`targets/example.json`](targets/example.json) to `targets/<name>.json` and set `path` yourself.
+2. Fill in `instructions`, add at least one `gate` command (a run refuses a Target with an empty one), and adjust `base`, `model` and `caps`. For auto-merge, set `sealed`.
 
 The Target repo itself is never modified except by Deliveries. Config fields are described in the [v1 spec](docs/specs/2026-12-v1.md).
 
@@ -112,6 +112,16 @@ pnpm lightsout status [<name>]   # one line per open Task: state, time in it, ag
 ```
 
 Without a name, `follow` shows every Target's feed, each line prefixed with the Target.
+
+## Report and bench
+
+```
+pnpm lightsout report <name> [--days <n>]   # outcomes of the last n days (default 30); a revert is a `git revert` commit on the base
+pnpm lightsout bench --init <name>          # write targets/<name>.bench.json from merged Tasks that had sealed tests
+pnpm lightsout bench <name> [--runs <k>] [--model <id>] [--resume]   # run that suite k times (default 1)
+```
+
+`bench` needs the suite file from `bench --init`; `--resume` continues an interrupted bench.
 
 ## Design
 
