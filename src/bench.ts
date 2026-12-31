@@ -7,6 +7,7 @@ import { runAgent } from "./agent.ts";
 import { freshCheck } from "./fresh.ts";
 import { gateWithRepairs, runCommands } from "./gate.ts";
 import { advance, NETWORK_STOP, retry, SEALED_COMMIT, sealedCommand, type Deps } from "./run.ts";
+import { stripSealMarker } from "./sealmark.ts";
 import { defaultHome, listTasks, saveTask, type TaskRecord } from "./task.ts";
 
 export type BenchEntry = {
@@ -47,7 +48,7 @@ function entryOf(rec: TaskRecord, repo: string): BenchEntry {
   const sealed = (rec.sealed ?? []).map((s) => {
     const file = join(rec.runDir, "sealed", s.path);
     if (!existsSync(file)) throw new Error(`sealed file ${s.path} is missing from the Run folder`);
-    const buf = readFileSync(file);
+    const buf = stripSealMarker(readFileSync(file));
     if (createHash("sha256").update(buf).digest("hex") !== s.sha256) throw new Error(`sealed file ${s.path} does not match its recorded sha256`);
     return { path: s.path, sha256: s.sha256, content: buf.toString("utf8") };
   });

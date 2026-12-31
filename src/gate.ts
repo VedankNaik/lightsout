@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRun } from "./agent.ts";
@@ -24,8 +24,18 @@ function winShims(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (process.platform !== "win32") return env;
   const dir = join(tmpdir(), "lightsout-shims");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "true.cmd"), "@exit /b 0\r\n");
-  writeFileSync(join(dir, "false.cmd"), "@exit /b 1\r\n");
+  // Parallel runs share this folder: write only what is missing, and don't fail when another process holds the file open.
+  for (const [name, body] of [["true.cmd", "@exit /b 0\r\n"], ["false.cmd", "@exit /b 1\r\n"]] as const) {
+    const file = join(dir, name);
+    try {
+      if (readFileSync(file, "utf8") === body) continue;
+    } catch {}
+    try {
+      writeFileSync(file, body);
+    } catch (e) {
+      if (!existsSync(file)) throw e;
+    }
+  }
   const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
   return { ...env, [key]: `${env[key] ?? ""};${dir}` };
 }

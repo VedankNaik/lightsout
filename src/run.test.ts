@@ -1,3 +1,4 @@
+import { stripSealMarker } from "./sealmark.ts";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -525,7 +526,7 @@ test("seal: failing sealed tests are kept with hashes, then build runs; the scra
   expect(saved.history.map((h) => h.state)).toEqual(["intake", "seal", "build", "verify", "ship", "done"]);
   expect(saved.sealed).toEqual([{ path: "x.test.js", sha256: createHash("sha256").update(built).digest("hex") }]);
   expect(saved.sessionId).toBe("s1");
-  expect(readFileSync(join(rec.runDir, "sealed", "x.test.js"), "utf8")).toBe(built);
+  expect(stripSealMarker(readFileSync(join(rec.runDir, "sealed", "x.test.js"))).toString("utf8")).toBe(built);
   expect(readFileSync(join(rec.runDir, "sealed.log"), "utf8")).toContain("node");
   expect(s.seen[0].prompt).toContain("put tests in the root");
   expect(s.seen[0].prompt).toContain("Add a thing");

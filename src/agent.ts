@@ -16,6 +16,8 @@ export type AgentRun = {
   turns?: number;
   /** The agent's last message. */
   text?: string;
+  /** The sealed-file marker turned up in the agent's tool calls or output. */
+  sealedSeen?: boolean;
   stdout: string;
   stderr: string;
 };
@@ -69,11 +71,14 @@ export function runAgent(o: {
   plugins?: string[];
   /** Where tool calls go as Activities: the Target's feed in home, each line starting with prefix. */
   feed?: { home: string; target: string; prefix: string };
+  /** Text that must not turn up in the agent's stream: the marker in the stored sealed files. */
+  sealMarker?: string;
 }): AgentRun {
   const args = agentArgs(o);
   // The wrapper owns the timer: spawnSync's timeout would kill claude but not the processes it started (dev servers).
   const feed = o.feed ? ["--feed", o.feed.home, o.feed.target, o.feed.prefix] : [];
-  const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), ...feed, "claude", ...args], {
+  const mark = o.sealMarker ? ["--marker", o.sealMarker] : [];
+  const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), ...feed, ...mark, "claude", ...args], {
     cwd: o.cwd,
     input: agentInput(o.prompt, o.images),
     encoding: "utf8",
@@ -93,15 +98,16 @@ export function runAgent(o: {
 
 /** Read claude's result event (the `--output-format json` object, which the wrapper picks out of `stream-json`). With a schema the validated object is in `structured_output`; its JSON becomes `text`. */
 export function readOutput(stdout: string, status: number | null = 0): Omit<AgentRun, "stdout" | "stderr"> {
-  let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string; structured_output?: unknown; num_turns?: number };
+  let json: { is_error?: boolean; result?: string; total_cost_usd?: number; session_id?: string; structured_output?: unknown; num_turns?: number; lightsoutSealedSeen?: boolean };
   try {
     json = JSON.parse(stdout);
   } catch {
     return { costUsd: 0, ok: false, reason: `exit ${status}, no JSON result` };
   }
   const costUsd = json.total_cost_usd ?? 0;
+  const sealedSeen = json.lightsoutSealedSeen ? true : undefined;
   const turns = typeof json.num_turns === "number" ? json.num_turns : undefined;
-  if (json.is_error !== false) return { costUsd, turns, sessionId: json.session_id, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
+  if (json.is_error !== false) return { costUsd, turns, sealedSeen, sessionId: json.session_id, ok: false, reason: `agent error: ${json.result ?? "unknown"}` };
   const text = json.structured_output === undefined || json.structured_output === null ? json.result : JSON.stringify(json.structured_output);
-  return { costUsd, turns, sessionId: json.session_id, text, ok: true, reason: "" };
+  return { costUsd, turns, sealedSeen, sessionId: json.session_id, text, ok: true, reason: "" };
 }
