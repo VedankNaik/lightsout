@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { withTargetLock } from "./lock.ts";
+import { evidenceDir, publishScreenshots } from "./evidence.ts";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readOutput, runAgent, type AgentRun } from "./agent.ts";
@@ -930,8 +931,8 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const fresh = () => timedStage(rec, "fresh", () => {
         rec.review = undefined;
         const reviews = target.reviews;
-        const dir = reviews && mkdtempSync(join(runDir, "review-"));
-        const head = reviews && refSha(worktree, "HEAD");
+        const dir = (reviews || target.screenshots) && mkdtempSync(join(runDir, "review-"));
+        const head = dir && refSha(worktree, "HEAD");
         const env = dir && head ? { LIGHTSOUT_EVIDENCE: dir, LIGHTSOUT_ISSUE: issueOf(rec.task) ?? "", LIGHTSOUT_HEAD: head } : undefined;
         const sealed = target.sealed && rec.sealed?.length ? { command: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), files: rec.sealed } : undefined;
         return freshCheck({ worktree, setup:target.setup, gate:target.gate, sealed,
@@ -1013,7 +1014,18 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const peekNote = peek ? `**Held: ${peek}.** Treat the sealed tests as seen by the builder.\n\n` : "";
           const retryNote = peekNote + (rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "");
           const stale = rec.resultStale;
-          const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
+          let shots = "";
+          const shotDir = target.screenshots && evidenceDir(runDir);
+          if (target.screenshots && target.delivery === "pr") {
+            try {
+              if (!shotDir) throw new Error("no evidence folder");
+              shots = publishScreenshots({ repo: target.path, dir: shotDir, names: target.screenshots, folder: rec.runId });
+            } catch (e) {
+              log(home, rec, `ship: screenshots not published: ${msg(e)}`);
+              shots = `## Screenshots\n\nNot published: ${msg(e).replace(/\s+/g, " ").slice(0, 300)}\n\n`;
+            }
+          }
+          const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "") + shots) +(issue ? `\nCloses #${issue}\n` : "");
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body: (rec.review?.notes ?? "") + body });
           log(home, rec, `ship: delivered ${rec.pr ?? rec.branch}`);
           saveTask(rec, home); // a crash from here on must not lose the PR
