@@ -4,8 +4,8 @@ lightsout takes a **Task** (one ticket-sized piece of software work) and finishe
 
 ## Set up a Target
 
-1. Copy [`targets/example.json`](targets/example.json) to `targets/<name>.json`.
-2. Set `path` to the Target's local checkout, and adjust `base`, `instructions`, `model` and `caps`.
+1. Run `pnpm lightsout init <name> <path>`. It writes `targets/<name>.json` for the checkout at `<path>`, with a Gate filled in where it can tell. Or copy [`targets/example.json`](targets/example.json) to `targets/<name>.json` and set `path` yourself.
+2. Fill in `instructions`, add at least one `gate` command (a run refuses a Target with an empty one), and adjust `base`, `model` and `caps`. For auto-merge, set `sealed`.
 
 The Target repo itself is never modified except by Deliveries. Config fields are described in the [v1 spec](docs/specs/2026-12-v1.md).
 
@@ -41,6 +41,8 @@ A Target can also list `"hold": ["src/hold.ts", "src/gate/"]`: repo-relative pat
 A PR held for those reasons (not a base-sync hold) is first reviewed by a separate agent with a clean context; `approve` merges it and comments the notes on the PR, `concerns`, an invalid result or a failed call keep it held. A PR that touches CI or agent instructions is never reviewed and always waits for a person ([ADR 0016](docs/adr/0016-held-prs-get-an-agent-review.md)).
 
 A Target can name a `"privateCheck": "<command line>"`: a program kept outside the Target repo ([ADR 0006](docs/adr/0006-gate-sealed-tests-then-private-check.md)). It runs in the fresh checkout, after the Gate and sealed tests passed, with `LIGHTSOUT_BASE` (the commit the branch is compared against) and `LIGHTSOUT_SEALED_RUN` (the sealed command, or empty). Exit 0 accepts, 1 asks for one repair round, 2 refuses; anything else (a crash, a missing program, a timeout) refuses. A refused Task stops without a PR. The field is read from the Target file only, and a Target whose first word is a path inside its own `path` fails to load.
+
+A Target can name an optional `"afterMerge": "<command line>"`: a shell command run once, in the Target's `path`, after lightsout merges a PR, with `LIGHTSOUT_MERGE_COMMIT` (the merge commit, empty if it can't be read) and `LIGHTSOUT_PR_URL` in its environment. It has 10 minutes. The result is recorded on the Task (`afterMerge`). If it fails (non-zero exit, a crash or a timeout), lightsout pings every channel of the Target and pauses pickup for it; `pnpm lightsout resume-pickup <name>` lifts the pause. lightsout reverts nothing. The field is read from the Target file only.
 
 With sealed tests, lightsout also scores how strong they are after the fresh check passed. In its own fresh checkout of HEAD it plants small single-edit bugs (a flipped comparison, `&&`/`||`, `true`/`false`, an integer plus one) on lines the Task added or changed, and runs the sealed command against each. The PR body gets a `## Sealed test strength` section: how many the tests caught and which survived. It never changes whether the Task ships or merges. `sealed.mutants` is the most bugs to plant (default 10; 0 turns it off); the whole step has a 10 minute limit.
 
@@ -112,6 +114,17 @@ pnpm lightsout status [<name>]   # one line per open Task: state, time in it, ag
 ```
 
 Without a name, `follow` shows every Target's feed, each line prefixed with the Target.
+
+## Report and bench
+
+```
+pnpm lightsout report <name> [--days <n>]   # outcomes of the last n days (default 30); a revert is a `git revert` commit on the base
+pnpm lightsout mark <name> <run id> wrong   # mark a stopped or held Task as wrongly rejected; `report` counts these and shows cost and time per stage
+pnpm lightsout bench --init <name>          # write targets/<name>.bench.json from merged Tasks that had sealed tests
+pnpm lightsout bench <name> [--runs <k>] [--model <id>] [--resume] [--baseline]   # run that suite k times (default 1); --baseline also gives each Task to one plain Claude Code call and compares
+```
+
+`bench` needs the suite file from `bench --init`; `--resume` continues an interrupted bench.
 
 ## Design
 

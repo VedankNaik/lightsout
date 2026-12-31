@@ -23,7 +23,7 @@ function evidence(dir: string, name: string, max: number) {
 /** Each review gets a separate session. Read all evidence before the first reviewer runs. */
 export function reviewRevision(o: {
   cwd: string; rec: TaskRecord; base: string; head: string; dir: string;
-  reviews: NonNullable<Target["reviews"]>; agent: typeof runAgent; options: Parameters<typeof runAgent>[0];
+  reviews: NonNullable<Target["reviews"]>; commands?: string; agent: typeof runAgent; options: Parameters<typeof runAgent>[0];
 }): PrivateVerdict {
   const { cwd, rec, base, head, dir } = o;
   // Setup, Gate and sealed tests may leave untracked files; compare against the state before any reviewer runs.
@@ -53,6 +53,7 @@ ${rec.task.body}
 
 ${r.context}
 
+${o.commands ?? ""}
 Return JSON with verdict and notes. Aim for 1200 characters of notes. The hard limit is ${maxNotes} characters including whitespace. Prioritize blocking findings and evidence. Approve only with sufficient evidence and no blocking defects. Choose repair for a specific fixable defect and explain how to reproduce it. Choose inconclusive for inadequate evidence.`;
       const file = join(dir, `review-${index}-${r.name}`);
       writeFileSync(file + ".md", prompt);

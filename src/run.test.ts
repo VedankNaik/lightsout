@@ -1,3 +1,4 @@
+import { stripSealMarker } from "./sealmark.ts";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -367,7 +368,7 @@ test("retry: refuses a Task that is not stopped, or whose worktree is gone", () 
   advance(rec, s.target, s.home, s.deps); // delivered: the worktree is removed
   const done = loadTaskRecord("t", rec.runId, s.home);
   expect(() => retry(done, s.target, s.home, s.deps)).toThrow("not stopped");
-  expect(() => retry({ ...done, state: "stopped" }, s.target, s.home, s.deps)).toThrow("worktree is gone");
+  expect(() => retry({ ...done, state: "stopped", pr: undefined }, s.target, s.home, s.deps)).toThrow("worktree is gone");
 });
 
 test("ping: waiting, done and stopped ping with target, title, state and the link; PR beats the ticket URL", async () => {
@@ -525,7 +526,7 @@ test("seal: failing sealed tests are kept with hashes, then build runs; the scra
   expect(saved.history.map((h) => h.state)).toEqual(["intake", "seal", "build", "verify", "ship", "done"]);
   expect(saved.sealed).toEqual([{ path: "x.test.js", sha256: createHash("sha256").update(built).digest("hex") }]);
   expect(saved.sessionId).toBe("s1");
-  expect(readFileSync(join(rec.runDir, "sealed", "x.test.js"), "utf8")).toBe(built);
+  expect(stripSealMarker(readFileSync(join(rec.runDir, "sealed", "x.test.js"))).toString("utf8")).toBe(built);
   expect(readFileSync(join(rec.runDir, "sealed.log"), "utf8")).toContain("node");
   expect(s.seen[0].prompt).toContain("put tests in the root");
   expect(s.seen[0].prompt).toContain("Add a thing");

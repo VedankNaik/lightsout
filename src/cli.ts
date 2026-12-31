@@ -9,13 +9,25 @@ import { initTarget } from "./init.ts";
 import { outcomeLines } from "./report.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, canMoveOn, findReply, flushPings, resume, retry, shouldStopWatching, start, startedReport, watchRound } from "./run.ts";
-import { defaultHome, listTasks, loadTaskRecord, statusLines } from "./task.ts";
+import { defaultHome, listTasks, loadTaskRecord, markWrong, saveTask, statusLines } from "./task.ts";
+import { LockedError, withTargetLock } from "./lock.ts";
+import { resumePickup } from "./after-merge.ts";
 import { activityFile, appendActivity } from "./activity.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 if (existsSync(join(root, ".env"))) process.loadEnvFile(join(root, ".env"));
 
 const [command, targetName, ...words] = process.argv.slice(2);
+// Holds the Target's lock for one command; a second command fails at once and says who holds it.
+function locked<T>(fn: () => T): T {
+  try {
+    return withTargetLock(targetName!, defaultHome(), fn);
+  } catch (e) {
+    if (!(e instanceof LockedError)) throw e;
+    console.error(e.message);
+    process.exit(1);
+  }
+}
 // A crash goes to the Target's feed as one line: a scheduled round runs in a console nobody sees.
 process.on("uncaughtException", (e) => {
   if (targetName) appendActivity(defaultHome(), targetName, `${command} crashed: ${(e.stack ?? String(e)).split("\n").slice(0, 3).map((l) => l.trim()).join(" | ")}`);
@@ -35,6 +47,23 @@ if (command === "report") {
     process.exit(2);
   }
   console.log(outcomeLines(targetName, loadTarget(join(root, "targets", `${targetName}.json`)), defaultHome(), Date.now(), days).join("\n"));
+  process.exit(0);
+}
+if (command === "mark") {
+  const [runId, verdict] = words;
+  if (!targetName || !runId || verdict !== "wrong") {
+    console.error("usage: pnpm lightsout mark <target> <run id> wrong  (a stopped or held Task that should not have been rejected)");
+    process.exit(2);
+  }
+  try {
+    const rec = loadTaskRecord(targetName, runId);
+    markWrong(rec);
+    saveTask(rec);
+    console.log(`${runId} marked as wrongly rejected`);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
   process.exit(0);
 }
 if (command === "follow") {
@@ -70,6 +99,14 @@ if (command === "follow") {
   }, 1000);
   await new Promise(() => {}); // runs until Ctrl+C
 }
+if (command === "resume-pickup") {
+  if (!targetName) {
+    console.error("usage: pnpm lightsout resume-pickup <target>");
+    process.exit(2);
+  }
+  console.log(resumePickup(defaultHome(), targetName) ? `pickup resumed for ${targetName}` : `pickup was not paused for ${targetName}`);
+  process.exit(0);
+}
 if (command === "init") {
   const [path] = words;
   if (!targetName || !path) {
@@ -90,7 +127,7 @@ if (command === "bench") {
   const isInit = targetName === "--init" || words[0] === "--init";
   const name = targetName === "--init" ? words[0] : words[0] === "--init" ? words[1] : targetName;
   if (!name || name.startsWith("--")) {
-    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--resume]\n       pnpm lightsout bench --init <target>");
+    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--resume] [--baseline]\n       pnpm lightsout bench --init <target>");
     process.exit(2);
   }
   if (!isInit) {
@@ -108,7 +145,7 @@ if (command === "bench") {
       const suiteFile = join(root, "targets", `${name}.bench.json`);
       const target = loadRunnableTarget(configFile);
       if (!existsSync(suiteFile)) throw new Error(`no suite at ${suiteFile}; run: pnpm lightsout bench --init ${name}`);
-      const { lines, file } = benchRun({ name, target, suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume") });
+      const { lines, file } = benchRun({ name, target, suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume"), baseline: words.includes("--baseline") });
       console.log(`${lines.join("\n")}\nWrote ${file}`);
     } catch (e) {
       console.error((e as Error).message);
@@ -142,7 +179,7 @@ if (command === "resume") {
     console.log(`${runId} is still waiting for a reply`);
     process.exit(0);
   }
-  const record = advance(resume(rec, target, text), target);
+  const record = locked(() => advance(resume(rec, target, text), target));
   console.log(JSON.stringify(record, null, 2));
   await flushPings();
   process.exit(record.outcome === "failed" ? 1 : 0);
@@ -170,14 +207,15 @@ if (command === "retry") {
     process.exit(2);
   }
   const target = loadRunnableTarget(join(root, "targets", `${targetName}.json`));
-  let rec;
-  try {
-    rec = retry(loadTaskRecord(targetName, runId), target);
-  } catch (e) {
-    console.error((e as Error).message);
-    process.exit(1);
-  }
-  const record = advance(rec, target);
+  const record = locked(() => {
+    try {
+      return advance(retry(loadTaskRecord(targetName, runId), target), target);
+    } catch (e) {
+      if (!/^Task .* (is not stopped|cannot retry)/.test((e as Error).message)) throw e;
+      console.error((e as Error).message);
+      process.exit(1);
+    }
+  });
   console.log(JSON.stringify(record, null, 2));
   await flushPings();
   process.exit(record.outcome === "failed" ? 1 : 0);
@@ -204,7 +242,14 @@ if (command === "watch") {
   while (!stopped) {
     inRound = true;
     console.log(`[${new Date().toTimeString().slice(0, 8)}] round start`);
-    const round = watchRound(targetName, target, undefined, undefined, undefined, max - started.length);
+    let round;
+    try {
+      round = watchRound(targetName, target, undefined, undefined, undefined, max - started.length);
+    } catch (e) {
+      if (!(e instanceof LockedError)) throw e;
+      console.error(e.message);
+      process.exit(1);
+    }
     started.push(...round.started);
     console.log(round.line);
     inRound = false;
@@ -231,14 +276,16 @@ if (command !== "run" || !targetName || words.length === 0) {
       '       pnpm lightsout resume <target> <run id> [--reply "<text>"]',
       "       pnpm lightsout retry <target> <run id>",
       "       pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once] [--max <n>]",
+      "       pnpm lightsout resume-pickup <target>",
       "       pnpm lightsout schedule <target> [--every <minutes>]",
       "       pnpm lightsout unschedule <target>",
       "       pnpm lightsout status [<target>]",
       "       pnpm lightsout follow [<target>]",
       "       pnpm lightsout report <target> [--days <n>]  (reverts = `git revert` commits only; a hand-written fix PR doesn't count)",
+      "       pnpm lightsout mark <target> <run id> wrong",
       "       pnpm lightsout init <target> <path>",
       "       pnpm lightsout bench --init <target>",
-      "       pnpm lightsout bench <target> [--runs <k>] [--model <id>]",
+      "       pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--baseline]",
     ].join("\n"),
   );
   process.exit(2);
@@ -246,10 +293,12 @@ if (command !== "run" || !targetName || words.length === 0) {
 
 const target = loadRunnableTarget(join(root, "targets", `${targetName}.json`));
 const task = words.filter((w) => w !== "--no-plan" && w !== "--plan");
-const rec = start(targetName, target, task.join(" "));
-if (words.includes("--plan")) rec.plan = true;
-if (words.includes("--no-plan")) rec.plan = false;
-const record = advance(rec, target);
+const record = locked(() => {
+  const rec = start(targetName, target, task.join(" "));
+  if (words.includes("--plan")) rec.plan = true;
+  if (words.includes("--no-plan")) rec.plan = false;
+  return advance(rec, target);
+});
 console.log(JSON.stringify(record, null, 2));
 await flushPings();
 process.exit(record.outcome === "failed" ? 1 : 0);

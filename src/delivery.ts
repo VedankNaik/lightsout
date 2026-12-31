@@ -92,6 +92,31 @@ export function prChecks(repo: string, url: string): ChecksState {
   return classifyChecks(parsed);
 }
 
+/** The state of a GitHub PR (`OPEN`, `MERGED`, `CLOSED`); undefined for another host or when it cannot be read. */
+export function prState(repo: string, url: string): string | undefined {
+  if (isAzureRemote(url)) return undefined;
+  try {
+    return String(execFileSync("gh", ["pr", "view", url, "--json", "state", "--jq", ".state"], { cwd: repo, encoding: "utf8", stdio: "pipe" })).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The PR already made for `branch`: an open one, else a merged one (an earlier attempt got that far). Undefined when there is none or the lookup fails. */
+export function existingPr(repo: string, branch: string, azure: boolean): string | undefined {
+  try {
+    if (azure) {
+      const list = JSON.parse(az(["repos", "pr", "list", "--source-branch", branch, "--status", "active", "--output", "json"], repo)) as unknown[];
+      return list.length ? azurePrUrl(JSON.stringify(list[0])) : undefined;
+    }
+    const out = execFileSync("gh", ["pr", "list", "--head", branch, "--state", "all", "--json", "url,state", "--limit", "20"], { cwd: repo, encoding: "utf8", stdio: "pipe" });
+    const prs = JSON.parse(out) as { url: string; state: string }[];
+    return (prs.find((p) => p.state === "OPEN") ?? prs.find((p) => p.state === "MERGED"))?.url;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Push the branch (`branch`, `pr`) and open a draft PR (`pr`). Returns the PR URL, if any; throws on failure. */
 export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktree: string; branch: string; base: string; task: string; body: string; workItem?: string }): string | undefined {
   // The branch is this Run's own; a retry may have rewritten what an earlier attempt pushed. The lease still refuses someone else's push.
@@ -100,6 +125,8 @@ export function deliver(opts: { delivery: "branch" | "pr"; repo: string; worktre
   // GitHub rejects titles over 256 characters.
   const title = opts.task.split(/\r?\n/)[0].trim().slice(0, 256);
   const azure = isAzureRemote(git(opts.worktree, ["remote", "get-url", "origin"]));
+  const existing = existingPr(opts.repo, opts.branch, azure);
+  if (existing) return existing;
   return withTempFile(opts.body, (file) => {
     if (!azure) {
       const args = ["pr", "create", "--draft", "--base", opts.base, "--head", opts.branch, "--title", title, "--body-file", file];

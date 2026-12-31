@@ -92,3 +92,8 @@ test("hold: real git repo, renames are detected", () => {
     expect(files(() => g("mv", "src/gate/x.ts", "src/x.ts"), ["src/gate/"]).reason).toBe("touches safety-critical files: src/x.ts");
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("hold: dependency files of other ecosystems", () => {
+  const names = ["requirements.txt", "requirements-dev.txt", "uv.lock", "poetry.lock", "Pipfile", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "pom.xml", "build.gradle.kts", "App.csproj", "Gemfile", "Gemfile.lock", "composer.json"];
+  for (const p of [...names, "svc/api/go.mod"]) expect(mergeHoldReason([M(p)])).toBe(`touches dependencies: ${p}`);
+});
