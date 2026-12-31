@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { benchInit, benchRun } from "./bench.ts";
-import { loadTarget } from "./config.ts";
+import { loadRunnableTarget, loadTarget } from "./config.ts";
 import { initTarget } from "./init.ts";
 import { outcomeLines } from "./report.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
@@ -78,7 +78,7 @@ if (command === "init") {
   }
   try {
     const { file, text } = initTarget(targetName, path, join(root, "targets"));
-    console.log(`${text}\nWrote ${file}. Fill in "instructions" and, for auto-merge, "sealed".`);
+    console.log(`${text}\nWrote ${file}. Fill in "instructions" and, for auto-merge, "sealed".${JSON.parse(text).gate.length === 0 ? ` "gate" is empty: add at least one command before a run: run, resume, retry, watch and bench refuse a Target without one.` : ""}`);
   } catch (e) {
     console.error((e as Error).message);
     process.exit(1);
@@ -106,8 +106,9 @@ if (command === "bench") {
     try {
       const configFile = join(root, "targets", `${name}.json`);
       const suiteFile = join(root, "targets", `${name}.bench.json`);
+      const target = loadRunnableTarget(configFile);
       if (!existsSync(suiteFile)) throw new Error(`no suite at ${suiteFile}; run: pnpm lightsout bench --init ${name}`);
-      const { lines, file } = benchRun({ name, target: loadTarget(configFile), suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume") });
+      const { lines, file } = benchRun({ name, target, suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume") });
       console.log(`${lines.join("\n")}\nWrote ${file}`);
     } catch (e) {
       console.error((e as Error).message);
@@ -134,7 +135,7 @@ if (command === "resume") {
     console.error('usage: pnpm lightsout resume <target> <run id> [--reply "<text>"]');
     process.exit(2);
   }
-  const target = loadTarget(join(root, "targets", `${targetName}.json`));
+  const target = loadRunnableTarget(join(root, "targets", `${targetName}.json`));
   const rec = loadTaskRecord(targetName, runId);
   const text = findReply(rec, target, reply);
   if (!text) {
@@ -168,7 +169,7 @@ if (command === "retry") {
     console.error("usage: pnpm lightsout retry <target> <run id>");
     process.exit(2);
   }
-  const target = loadTarget(join(root, "targets", `${targetName}.json`));
+  const target = loadRunnableTarget(join(root, "targets", `${targetName}.json`));
   let rec;
   try {
     rec = retry(loadTaskRecord(targetName, runId), target);
@@ -190,7 +191,7 @@ if (command === "watch") {
     console.error("usage: pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once] [--max <n>]");
     process.exit(2);
   }
-  const target = loadTarget(join(root, "targets", `${targetName}.json`));
+  const target = loadRunnableTarget(join(root, "targets", `${targetName}.json`));
   // Ctrl+C quits at once while sleeping; mid-round it lets the current resume finish first.
   let stopped = false;
   let inRound = false;
@@ -243,7 +244,7 @@ if (command !== "run" || !targetName || words.length === 0) {
   process.exit(2);
 }
 
-const target = loadTarget(join(root, "targets", `${targetName}.json`));
+const target = loadRunnableTarget(join(root, "targets", `${targetName}.json`));
 const task = words.filter((w) => w !== "--no-plan" && w !== "--plan");
 const rec = start(targetName, target, task.join(" "));
 if (words.includes("--plan")) rec.plan = true;

@@ -82,3 +82,10 @@ export function loadTarget(file: string): Target {
   if (!parsed.success) throw new Error(`${file}:\n${z.prettifyError(parsed.error)}`);
   return parsed.data;
 }
+
+/** Loads a Target for a command that delivers work: its Gate must have at least one non-blank command, or nothing would be checked. */
+export function loadRunnableTarget(file: string): Target {
+  const target = loadTarget(file);
+  if (!target.gate.some((c) => c.trim() !== "")) throw new Error(`${file}: "gate" needs at least one non-blank command; without one nothing is checked before delivery`);
+  return target;
+}
