@@ -30,12 +30,12 @@ _Avoid_: guess, default
 
 ## Asking
 
-**Readiness check** (planned, not built):
-A judgement, made before any code is read, of whether a Task's text is clear enough to start.
+**Readiness check**:
+(Planned, not built yet.) A judgement, made before any code is read, of whether a Task's text is clear enough to start.
 _Avoid_: triage, grooming
 
-**Intent check** (planned, not built):
-A judgement, made by a separate agent after exploring the code, of whether to ask about each open point or to assume.
+**Intent check**:
+(Planned, not built yet.) A judgement, made by a separate agent after exploring the code, of whether to ask about each open point or to assume.
 _Avoid_: uncertainty check, self-check
 
 **Plan gate**:
