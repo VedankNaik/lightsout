@@ -120,7 +120,7 @@ Without a name, `follow` shows every Target's feed, each line prefixed with the 
 ```
 pnpm lightsout report <name> [--days <n>]   # outcomes of the last n days (default 30); a revert is a `git revert` commit on the base
 pnpm lightsout bench --init <name>          # write targets/<name>.bench.json from merged Tasks that had sealed tests
-pnpm lightsout bench <name> [--runs <k>] [--model <id>] [--resume]   # run that suite k times (default 1)
+pnpm lightsout bench <name> [--runs <k>] [--model <id>] [--resume] [--baseline]   # run that suite k times (default 1); --baseline also gives each Task to one plain Claude Code call and compares
 ```
 
 `bench` needs the suite file from `bench --init`; `--resume` continues an interrupted bench.
