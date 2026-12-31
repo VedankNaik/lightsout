@@ -31,7 +31,7 @@ The agent and the setup and Gate commands get a short default list of variables 
 "passEnv": ["NPM_TOKEN", "DATABASE_URL"]
 ```
 
-This limits accidental exposure only: the agent still runs as you ([ADR 0008](docs/adr/0008-agent-runs-as-the-user.md)). GitHub tokens stay out unless named.
+This limits accidental exposure only: the agent still runs as you ([ADR 0008](docs/adr/0008-host-worktrees-no-docker.md)). GitHub tokens stay out unless named.
 
 ## Run
 
