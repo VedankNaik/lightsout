@@ -70,7 +70,6 @@ export const Target = z.object({
     .prefault({}),
 }).superRefine((t, ctx) => {
   if (t.github && t.intake !== "github") ctx.addIssue({ code: "custom", message: "github requires GitHub intake" });
-  if (t.screenshots && !t.privateCheck) ctx.addIssue({ code: "custom", path: ["screenshots"], message: "screenshots requires a privateCheck" });
   if (t.reviews?.some(r => r.evidence) && !t.privateCheck) ctx.addIssue({ code: "custom", message: "review evidence requires a privateCheck" });
   if (t.privateCheck === undefined) return;
   const all = words(t.privateCheck);

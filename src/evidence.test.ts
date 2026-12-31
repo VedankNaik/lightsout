@@ -10,8 +10,8 @@ describe("screenshots", () => {
   it("is off unless the Target lists images", () => {
     expect(Target.parse(base).screenshots).toBeUndefined();
   });
-  it("needs a private check and plain png names", () => {
-    expect(Target.safeParse({ ...base, screenshots: ["home.png"] }).success).toBe(false);
+  it("takes plain png names only", () => {
+    expect(Target.safeParse({ ...base, screenshots: ["home.png"] }).success).toBe(true);
     expect(Target.safeParse({ ...base, privateCheck: "check-tool", screenshots: ["../home.png"] }).success).toBe(false);
     expect(Target.safeParse({ ...base, privateCheck: "check-tool", screenshots: ["home.png"] }).success).toBe(true);
   });

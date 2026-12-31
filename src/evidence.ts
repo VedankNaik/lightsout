@@ -23,7 +23,8 @@ export function githubWebUrl(remote: string): string | undefined {
 }
 
 /** The PR section that shows the images. */
-export function screenshotSection(web: string, folder: string, names: string[]): string {
+export function screenshotSection(web: string | undefined, folder: string, names: string[]): string {
+  if (!web) return `## Screenshots\n\nStored on the \`${EVIDENCE_BRANCH}\` branch, not on this branch:\n\n${names.map((n) => `- \`${folder}/${n}\``).join("\n")}\n\n`;
   const rows = names.map((n) => `### ${n.replace(/\.png$/, "")}\n\n![${n}](${web}/blob/${EVIDENCE_BRANCH}/${folder}/${n}?raw=true)`);
   return `## Screenshots\n\nStored on the \`${EVIDENCE_BRANCH}\` branch, not on this branch.\n\n${rows.join("\n\n")}\n\n`;
 }
@@ -34,7 +35,6 @@ export function screenshotSection(web: string, folder: string, names: string[]):
  */
 export function publishScreenshots(o: { repo: string; dir: string; names: string[]; folder: string }): string {
   const web = githubWebUrl(git(o.repo, ["remote", "get-url", "origin"]));
-  if (!web) throw new Error("screenshots are published to GitHub only");
   const files = o.names.map((name) => {
     const file = join(o.dir, name);
     if (!existsSync(file)) throw new Error(`screenshot not written by the private check: ${name}`);
