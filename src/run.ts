@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { withTargetLock } from "./lock.ts";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -16,6 +16,7 @@ import { humanOnlyFiles, mergeHoldReason, parseNameStatus } from "./hold.ts";
 import { appendActivity, readFeed } from "./activity.ts";
 import { ping, pingText } from "./notify.ts";
 import { mergeCommitOf, pausePickup, pickupPausedReason, runAfterMerge } from "./after-merge.ts";
+import { newSealMarker, stripSealMarker, withSealMarker } from "./sealmark.ts";
 import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
 import { allAssumptions, bookDay, listTasks, localDay, spentOnDay, saveTask, timedStage, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, msg, refSha, unresolvedAfterRepair } from "./sync.ts";
@@ -141,19 +142,21 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
       return "sealer returned no valid { files } result";
     }
     const out: { path: string; sha256: string }[] = [];
+    const marker = newSealMarker();
     for (const f of files) {
       const abs = resolve(scratch, f);
       const rel = relative(scratch, abs);
       if (rel.startsWith("..") || isAbsolute(rel) || !existsSync(abs) || !statSync(abs).isFile()) return `sealer listed a file that is not in the repository: ${f}`;
       const dest = join(rec.runDir, "sealed", rel);
       mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(abs, dest);
+      writeFileSync(dest, withSealMarker(readFileSync(abs), marker));
       out.push({ path: rel.replaceAll("\\", "/"), sha256: createHash("sha256").update(readFileSync(abs)).digest("hex") });
     }
     const run = runCommands(scratch, [sealedCommand(sealed.run, out.map((f) => f.path))]);
     writeFileSync(join(rec.runDir, "sealed.log"), run.output);
     if (run.ok) return "sealed tests pass before any change, so they test nothing";
     rec.sealed = out;
+    rec.sealMarker = marker;
     return "";
   } finally {
     removeWorktree(target.path, scratch);
@@ -383,7 +386,7 @@ function runSealed(home: string, rec: TaskRecord, target: Target, worktree: stri
         saveTask(rec, home);
       }
       mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(join(runDir, "sealed", f.path), dest);
+      writeFileSync(dest, stripSealMarker(readFileSync(join(runDir, "sealed", f.path))));
       copied.push(f.path);
       if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
     }
@@ -751,6 +754,14 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps, ro
   return picked;
 }
 
+/** Flag the Task: the marker of the stored sealed files turned up in `where`. */
+function notePeek(rec: TaskRecord, where: string) {
+  if (!rec.sealPeek?.includes(where)) rec.sealPeek = [...(rec.sealPeek ?? []), where];
+}
+
+/** The hold reason of a flagged Task, or undefined. */
+export const sealPeekHold = (rec: TaskRecord): string | undefined => rec.sealPeek?.length ? `the builder may have read the sealed tests: their marker turned up in ${rec.sealPeek.join(" and ")}` : undefined;
+
 /** Continue a saved record from its current state until `done` or `stopped`, saving after every change. Writes the ledger line at the end. */
 export function advance(rec: TaskRecord, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord & { outcome: Outcome } {
   // An agent that touches the shared .git config or hooks stops the Task before lightsout runs any git of its own; nothing is undone.
@@ -764,7 +775,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       return { stdout: "", stderr: "", costUsd: 0, ok: false, reason: `Task budget of $${target.caps.maxBudgetUsd} used up ($${rec.costUsd} spent)${retried}` };
     }
     const before = gitCodeFingerprint(opts.cwd);
-    const total = inner({ ...opts, maxBudgetUsd: left + prev, feed: { home, target: rec.target, prefix: `${rec.task.source} ${rec.runId}` } });
+    const total = inner({ ...opts, sealMarker: rec.sealMarker, maxBudgetUsd: left + prev, feed: { home, target: rec.target, prefix: `${rec.task.source} ${rec.runId}` } });
     // `total_cost_usd` of a resumed session is its running total: keep it per session and charge only the difference.
     const run = { ...total, costUsd: Math.max(0, total.costUsd - prev) };
     log(home, rec, total.ok ? `agent: finished, $${run.costUsd.toFixed(2)}` : `agent: ${total.reason}`);
@@ -776,6 +787,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     const session = total.sessionId ?? opts.resume;
     // A run without a total (timeout, spawn error) must not reset the stored one.
     if (session && total.costUsd > 0 && !total.costUnknown) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
+    if (total.sealedSeen) notePeek(rec, "the agent's tool calls or output");
     const changed = fingerprintDiff(before, gitCodeFingerprint(opts.cwd));
     return changed.length ? { ...run, ok: false, reason: `the agent changed git config or hooks, which later run as the user: ${changed.join(", ")}` } : run;
   } };
@@ -909,7 +921,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         const names = rec.sealed.map((f) => f.path);
         for (const f of names) {
           mkdirSync(dirname(join(worktree, f)), { recursive: true });
-          copyFileSync(join(runDir, "sealed", f), join(worktree, f));
+          writeFileSync(join(worktree, f), stripSealMarker(readFileSync(join(runDir, "sealed", f))));
         }
         git(worktree, ["add", "--", ...names]);
         git(worktree, ["commit", "-q", "-m", SEALED_COMMIT, "--", ...names]);
@@ -962,11 +974,14 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           log(home, rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
         }
       }
+      // Tripwire: the marker of the stored sealed files in any commit the build made (added, even if removed again).
+      if (rec.sealMarker && git(worktree, ["log", "--format=%H", "-S", rec.sealMarker, `${base}..HEAD`]).trim()) notePeek(rec, "the commits");
+      saveTask(rec, home);
       setState(rec, "ship", o);
     } else if (rec.state === "ship") {
       const issue = issueOf(rec.task);
       const resumedPr = rec.pr; // set when an earlier attempt delivered and then died
-      let syncHold: string | undefined = rec.syncError ? `not synced with the base: ${rec.syncError}` : undefined;
+      let syncHold: string | undefined = sealPeekHold(rec) ?? (rec.syncError ? `not synced with the base: ${rec.syncError}` : undefined);
       if (rec.syncedBase && !rec.syncError && !resumedPr) {
         // The base may have moved while verify ran: check the merged result again, up to 2 times.
         const err = fetchBase(worktree);
@@ -994,7 +1009,9 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
           const hasSealed = !!(rec.sealed?.length && target.sealed);
-          const retryNote = rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "";
+          const peek = sealPeekHold(rec);
+          const peekNote = peek ? `**Held: ${peek}.** Treat the sealed tests as seen by the builder.\n\n` : "";
+          const retryNote = peekNote + (rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "");
           const stale = rec.resultStale;
           const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body: (rec.review?.notes ?? "") + body });
@@ -1050,6 +1067,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           if (postOnPr(body) && review.verdict === "approve") rec.mergeHeld = undefined;
         }
       }
+      if (sealPeekHold(rec)) rec.mergeHeld = sealPeekHold(rec); // never cleared by a held-PR review
       // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
       if (outcome === "committed") removed = removeWorktree(target.path, worktree);
       // Merge only with sealed tests that passed in verify (else the Task would not be here); after the worktree is gone, so --delete-branch can drop the local branch. Azure PRs stay drafts.
