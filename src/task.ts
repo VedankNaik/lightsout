@@ -102,6 +102,10 @@ const TaskRecord = z.object({
   bench: z.boolean().optional(),
   /** Agent turns used so far, summed over every call. */
   turns: z.number().optional(),
+  /** Cost and wall time per stage (seal, plan, build, gate, sealed, repair, fresh, review, strength, heldPr, sync), summed over every attempt. Absent on older records. */
+  stages: z.record(z.string(), z.object({ costUsd: z.number(), seconds: z.number() })).optional(),
+  /** A person marked this stopped or held Task as wrongly rejected (`lightsout mark <target> <run id> wrong`). */
+  markedWrong: z.boolean().optional(),
   /** Repair rounds the agent was asked for (Gate, sealed tests, fresh checkout). */
   repairRounds: z.number().optional(),
 });
@@ -126,6 +130,33 @@ export function bookDay(r: TaskRecord, amount: number, now = new Date()): void {
     r.costByDay = older > 0 ? { [localDay(new Date(r.history[0]?.at ?? now))]: older } : {};
   }
   r.costByDay[day] = (r.costByDay[day] ?? 0) + amount;
+}
+
+const open: { stage: string; cost: number; ms: number }[] = [];
+
+/** Run `fn` and add its cost and time to `rec.stages[stage]`. A stage nested inside another is taken out of the outer one, so nothing counts twice. */
+export function timedStage<T>(rec: TaskRecord, stage: string, fn: () => T, now = () => Date.now()): T {
+  const frame = { stage, cost: 0, ms: 0 };
+  const startCost = rec.costUsd;
+  const startAt = now();
+  open.push(frame);
+  try {
+    return fn();
+  } finally {
+    open.pop();
+    const ms = now() - startAt;
+    const cost = rec.costUsd - startCost;
+    const parent = open.at(-1);
+    if (parent) { parent.cost += cost; parent.ms += ms; }
+    const prev = rec.stages?.[stage] ?? { costUsd: 0, seconds: 0 };
+    rec.stages = { ...rec.stages, [stage]: { costUsd: prev.costUsd + Math.max(0, cost - frame.cost), seconds: prev.seconds + Math.max(0, ms - frame.ms) / 1000 } };
+  }
+}
+
+/** Mark a stopped or held Task as wrongly rejected. Throws when the Task was not rejected. */
+export function markWrong(rec: TaskRecord): void {
+  if (rec.merged || !(rec.state === "stopped" || rec.mergeHeld)) throw new Error(`Task ${rec.runId} was not rejected: only a stopped or held Task can be marked`);
+  rec.markedWrong = true;
 }
 
 export const allAssumptions = (r: TaskRecord) => [...(r.assumptions ?? []), ...(r.lightsoutAssumptions ?? [])];

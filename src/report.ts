@@ -46,6 +46,7 @@ function landingCommit(commits: BaseCommit[], head: string | undefined, branch: 
   return undefined;
 }
 
+const duration = (sec: number) => (sec < 60 ? `${Math.round(sec)}s` : `${Number((sec / 60).toFixed(1))} min`);
 const money = (n: number) => `$${n.toFixed(2)}`;
 
 /** "first 60 chars of reason (count)" for each distinct reason. */
@@ -102,5 +103,22 @@ export function outcomeLines(targetName: string, target: Target, home = defaultH
   if (held.length) lines.push(`held ${held.length}: ${reasons(held.map((t) => t.mergeHeld))}`);
   if (waited.length) lines.push(`waited for a person ${waited.length}`);
   if (stopped.length) lines.push(`stopped ${stopped.length}: ${reasons(stopped.map((t) => t.reason))}`);
+  const rejected = tasks.filter((t) => !isMerged(t) && (t.mergeHeld || t.state === "stopped"));
+  lines.push(`marked wrong ${rejected.filter((t) => t.markedWrong).length} of ${rejected.length} rejected (stopped or held)`);
+
+  const totals = new Map<string, { costUsd: number; seconds: number }>();
+  const withStages = tasks.filter((t) => t.stages);
+  for (const t of withStages) for (const [k, v] of Object.entries(t.stages!)) {
+    const e = totals.get(k) ?? { costUsd: 0, seconds: 0 };
+    totals.set(k, { costUsd: e.costUsd + v.costUsd, seconds: e.seconds + v.seconds });
+  }
+  if (totals.size === 0) lines.push("cost and time per stage: no data yet (older records don't have it)");
+  else {
+    const note = withStages.length < tasks.length ? ` (${withStages.length} of ${tasks.length} Tasks have it)` : "";
+    lines.push(`cost and time per stage${note}:`);
+    const all = [...totals.values()].reduce((s, v) => s + v.costUsd, 0);
+    for (const [k, v] of [...totals].sort((a, b) => b[1].costUsd - a[1].costUsd || b[1].seconds - a[1].seconds))
+      lines.push(`  ${k}: ${money(v.costUsd)}${all > 0 ? ` (${Math.round((v.costUsd / all) * 100)}%)` : ""}, ${duration(v.seconds)}`);
+  }
   return lines;
 }
