@@ -106,8 +106,9 @@ if (command === "bench") {
     try {
       const configFile = join(root, "targets", `${name}.json`);
       const suiteFile = join(root, "targets", `${name}.bench.json`);
+      const target = loadRunnableTarget(configFile);
       if (!existsSync(suiteFile)) throw new Error(`no suite at ${suiteFile}; run: pnpm lightsout bench --init ${name}`);
-      const { lines, file } = benchRun({ name, target: loadRunnableTarget(configFile), suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume") });
+      const { lines, file } = benchRun({ name, target, suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume") });
       console.log(`${lines.join("\n")}\nWrote ${file}`);
     } catch (e) {
       console.error((e as Error).message);
