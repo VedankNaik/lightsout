@@ -56,7 +56,7 @@ export const Target = z.object({
       wallMinutes: z.number().positive().default(120),
       repairRounds: z.number().int().nonnegative().default(2),
       // Time limit for each setup, Gate and sealed-test command (default 30 minutes, see commandLimitMs); a command that runs longer is killed with everything it started.
-      commandMinutes: z.number().positive().optional(),
+      commandMinutes: z.number().positive().default(30),
     })
     .prefault({}),
 }).superRefine((t, ctx) => {
