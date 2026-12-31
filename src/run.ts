@@ -22,6 +22,7 @@ import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFi
 import { allAssumptions, bookDay, listTasks, localDay, spentOnDay, saveTask, timedStage, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, msg, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
+import { commandsSection } from "./commands.ts";
 import { reviewRevision } from "./review.ts";
 import { openBlockers, type Task } from "./intake.ts";
 
@@ -794,7 +795,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   } };
   const o = { home, target, deps };
   const { runDir, worktree, base } = rec;
-  const instructions = target.instructions.replaceAll("{issue}", issueOf(rec.task) ?? "");
+  const instructions = [target.instructions.replaceAll("{issue}", issueOf(rec.task) ?? ""), commandsSection(target, "build")].filter(Boolean).join("\n\n");
   const stop = (reason: string, outcome: Outcome = "failed") => {
     setState(rec, "stopped", o, { reason });
     return outcome;
@@ -939,7 +940,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           privateCheck: target.privateCheck ? {command:target.privateCheck,base:refSha(worktree,rec.syncedBase ?? base),sealedRun:sealed?.command ?? "", env} : undefined,
           review: reviews && dir && head ? cwd => {
             log(home, rec, "verify: " + reviews.map(r => r.name).join(", "));
-            return timedStage(rec, "review", () => reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:reviewOpts }));
+            return timedStage(rec, "review", () => reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, commands:commandsSection(target, "review"), agent:deps.agent, options:reviewOpts }));
           } : undefined,
         });
       });
