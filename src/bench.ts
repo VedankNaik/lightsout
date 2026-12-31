@@ -5,7 +5,7 @@ import type { Target } from "./config.ts";
 import { git } from "./git.ts";
 import { runAgent } from "./agent.ts";
 import { freshCheck } from "./fresh.ts";
-import { runCommands } from "./gate.ts";
+import { gateWithRepairs, runCommands } from "./gate.ts";
 import { advance, NETWORK_STOP, retry, SEALED_COMMIT, sealedCommand, type Deps } from "./run.ts";
 import { defaultHome, listTasks, saveTask, type TaskRecord } from "./task.ts";
 
@@ -340,6 +340,13 @@ function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target
       git(clone, ["add", "-f", "--", ...files.map((f) => f.path)]);
       git(clone, ["commit", "-q", "-m", SEALED_COMMIT]);
     }
+    // The Gate the pipeline uses, with no repair rounds.
+    const gate = (o.deps?.gate ?? gateWithRepairs)({ cwd: clone, base: entry.baseSha, gate: target.gate, rounds: 0, repair: () => { throw new Error("no repair rounds in the baseline"); } });
+    if (!gate.ok) {
+      out.outcome = "fail";
+      out.reason = gate.reason || "the Gate failed";
+      return out;
+    }
     const sealed = files.length ? { command: sealedCommand(target.sealed!.run, files.map((f) => f.path)), files } : undefined;
     const checked = freshCheck({
       worktree: clone, setup: target.setup, gate: target.gate, sealed,
@@ -370,7 +377,7 @@ function baselineReport(entries: BenchEntry[], base: Replay[], runs: number): st
   const real = base.filter((r) => r.outcome !== "error");
   const r2 = (n: number) => Math.round(n * 100) / 100;
   const sum = (f: (r: Replay) => number) => r2(real.reduce((a, r) => a + f(r), 0));
-  lines.push(`baseline: pass rate ${real.filter((r) => r.outcome === "pass").length}/${real.length}, cost $${sum((r) => r.costUsd)}, ${sum((r) => r.minutes)} minutes`);
+  lines.push(`baseline: pass rate ${real.filter((r) => r.outcome === "pass").length}/${real.length}, cost $${sum((r) => r.costUsd)}, ${sum((r) => r.minutes)} minutes, ${runs} run${runs === 1 ? "" : "s"} per Task`);
   lines.push(`runs: ${runs} per Task, ${entries.length} Task${entries.length === 1 ? "" : "s"}; one plain Claude Code call per run (same model and budget, no sealed tests feedback, repair rounds or reviews)`);
   lines.push("Note: the suite holds only Tasks lightsout already merged, which favours lightsout.");
   return lines;
