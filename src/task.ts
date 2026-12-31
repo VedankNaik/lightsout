@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -110,7 +110,20 @@ export function saveTask(rec: TaskRecord, home = defaultHome()): void {
     return;
   }
   mkdirSync(dirOf(home, rec.target), { recursive: true });
-  writeFileSync(join(dirOf(home, rec.target), `${rec.runId}.json`), JSON.stringify(rec, null, 2));
+  // Write a temp file and rename it over the record, so a reader in another process never sees a half-written file.
+  const file = join(dirOf(home, rec.target), `${rec.runId}.json`);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(rec, null, 2));
+  for (let i = 0; ; i++) {
+    try {
+      renameSync(tmp, file);
+      return;
+    } catch (e) {
+      if (i >= 50 || !["EPERM", "EACCES", "EBUSY"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+      const until = Date.now() + 20;
+      while (Date.now() < until); // a reader has the file open on Windows: try again shortly
+    }
+  }
 }
 
 export function loadTaskRecord(target: string, runId: string, home = defaultHome()): TaskRecord {
