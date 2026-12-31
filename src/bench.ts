@@ -155,7 +155,8 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
   const entries: BenchEntry[] = JSON.parse(readFileSync(o.suiteFile, "utf8"));
   const benchDir = join(home, "bench", o.name);
   const model = o.model ?? o.target.model;
-  const target: Target = { ...o.target, model };
+  // A replay must behave as the person's own shell would, so its results compare with their builds: it passes every variable on.
+  const target: Target = { ...o.target, model, passEnv: [...(o.target.passEnv ?? []), ...Object.keys(process.env)] };
   const outcomeLines: string[] = [];
   const results: Results = {
     lightsout: git(o.root, ["rev-parse", "HEAD"]),
