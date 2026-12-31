@@ -17,7 +17,7 @@ import { appendActivity, readFeed } from "./activity.ts";
 import { ping, pingText } from "./notify.ts";
 import { mergeCommitOf, pausePickup, pickupPausedReason, runAfterMerge } from "./after-merge.ts";
 import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
-import { allAssumptions, bookDay, listTasks, localDay, spentOnDay, saveTask, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
+import { allAssumptions, bookDay, listTasks, localDay, spentOnDay, saveTask, timedStage, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, msg, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 import { reviewRevision } from "./review.ts";
@@ -797,7 +797,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       if (!setup.ok) outcome = stop("setup failed, see setup.log");
       else setState(rec, target.sealed && !rec.sealed ? "seal" : !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "seal") {
-      const reason = seal(rec, target, home, deps, agentOpts);
+      const reason = timedStage(rec, "seal", () => seal(rec, target, home, deps, agentOpts));
       if (reason) outcome = stop(reason, "stopped");
       else setState(rec, !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "plan") {
@@ -805,7 +805,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const resume = rec.reply ? rec.sessionId : undefined;
       agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
       writeFileSync(join(runDir, "plan-prompt.md"), agentOpts.prompt);
-      const agent = deps.agent({ ...agentOpts, resume, plan: true }); // no schema: the last message is the plan text
+      const agent = timedStage(rec, "plan", () => deps.agent({ ...agentOpts, resume, plan: true })); // no schema: the last message is the plan text
       writeFileSync(join(runDir, "plan.json"), agent.stdout);
       rec.sessionId = agent.sessionId ?? rec.sessionId;
       if (!agent.ok) { outcome = stop(agent.reason); continue; }
@@ -825,12 +825,12 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const resume = rec.reply ? rec.sessionId : undefined;
       agentOpts.prompt = rec.reply && resume ? `${replyText(rec)}\n${CONTRACT}` : promptFor(rec.task.body, instructions);
       writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
-      let agent = deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema });
+      let agent = timedStage(rec, "build", () => deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema }));
       if (resume && sessionGone(agent)) {
         rec.sessionId = undefined;
         agentOpts.prompt = freshPrompt(rec, instructions);
         writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
-        agent = deps.agent({ ...agentOpts, jsonSchema: resultJsonSchema });
+        agent = timedStage(rec, "build", () => deps.agent({ ...agentOpts, jsonSchema: resultJsonSchema }));
       }
       writeFileSync(join(runDir, "agent.json"), agent.stdout);
       writeFileSync(join(runDir, "agent.err"), agent.stderr);
@@ -882,22 +882,23 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         }
       };
       // ADR 0014: the Gate and sealed tests must run on the code that will land.
-      const synced = rec.bench ? { reason: "", rounds: 0 } : syncWithBase(home, rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft);
+      const synced = rec.bench ? { reason: "", rounds: 0 } : timedStage(rec, "sync", () => syncWithBase(home, rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft));
       if (synced.reason) { outcome = stop(synced.reason); continue; }
       log(home, rec, "verify: running the Gate");
-      const gate = deps.gate({
+      const repairAgent = (opts: Parameters<Deps["agent"]>[0]) => timedStage(rec, "repair", () => deps.agent(opts));
+      const gate = timedStage(rec, "gate", () => deps.gate({
         cwd: worktree,
         base,
         gate: target.gate,
         rounds: Math.max(0, target.caps.repairRounds - synced.rounds),
         sessionId: rec.sessionId,
-        repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
-      });
+        repair: (p, resume) => keepResult(repairAgent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
+      }));
       writeFileSync(join(runDir, "gate.log"), gate.output);
       if (!gate.ok) { outcome = stop(gate.reason); continue; }
       commitLeft();
       if (target.sealed && rec.sealed?.length) {
-        const reason = runSealed(home, rec, target, worktree, runDir, base, deps, agentOpts, keepResult, commitLeft);
+        const reason = timedStage(rec, "sealed", () => runSealed(home, rec, target, worktree, runDir, base, deps, agentOpts, keepResult, commitLeft));
         if (reason) { outcome = stop(reason); continue; }
       }
       // ADR 0015: what decides is a run on a fresh checkout of the commit, which no ignored or untracked file can fool.
@@ -912,7 +913,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         git(worktree, ["commit", "-q", "-m", SEALED_COMMIT, "--", ...names]);
       };
       commitSealed();
-      const fresh = () => {
+      const fresh = () => timedStage(rec, "fresh", () => {
         rec.review = undefined;
         const reviews = target.reviews;
         const dir = reviews && mkdtempSync(join(runDir, "review-"));
@@ -923,10 +924,10 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           privateCheck: target.privateCheck ? {command:target.privateCheck,base:refSha(worktree,rec.syncedBase ?? base),sealedRun:sealed?.command ?? "", env} : undefined,
           review: reviews && dir && head ? cwd => {
             log(home, rec, "verify: " + reviews.map(r => r.name).join(", "));
-            return reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:agentOpts });
+            return timedStage(rec, "reviews", () => reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:agentOpts }));
           } : undefined,
         });
-      };
+      });
       let clean = fresh();
       writeFileSync(join(runDir, "fresh.log"), clean.output);
       if (!clean.ok) {
@@ -935,7 +936,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         if (clean.verdict?.kind === "refused") { outcome = stop(privateStopReason(clean.verdict)); continue; }
         if (!rec.sessionId) { outcome = stop(`${stopReason(clean)} (the agent has no session to resume)`); continue; }
         if (rec.sealed?.length) dropSealedCommit(worktree);
-        const a = keepResult(deps.agent({ ...agentOpts, prompt: clean.verdict ? privateRepairPrompt(clean.output, clean.verdict.kind === "accepted" ? undefined : clean.verdict.source) : freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
+        const a = keepResult(repairAgent({ ...agentOpts, prompt: clean.verdict ? privateRepairPrompt(clean.output, clean.verdict.kind === "accepted" ? undefined : clean.verdict.source) : freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
         if (!a.ok) { outcome = stop(`fresh checkout repair round: ${a.reason}`); continue; }
         rec.sessionId = a.sessionId ?? rec.sessionId;
         commitLeft();
@@ -954,7 +955,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       }
       if (target.sealed && rec.sealed?.length && (target.sealed.mutants ?? 10) > 0) {
         try {
-          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
+          rec.mutation = timedStage(rec, "strength", () => mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: sealedCommand(target.sealed!.run, rec.sealed!.map((f) => f.path)), sealedPaths: rec.sealed!.map((f) => f.path), cap: target.sealed!.mutants ?? 10 }));
         } catch (e) {
           log(home, rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
         }
@@ -1028,7 +1029,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         }
       }
       if (canMerge && reviewable && rec.mergeHeld) {
-        const review = reviewHeld(rec, target, home, deps, agentOpts, reviewable.reason, reviewable.diff);
+        const review = timedStage(rec, "heldReview", () => reviewHeld(rec, target, home, deps, agentOpts, reviewable.reason, reviewable.diff));
         const num = /(\d+)\/?$/.exec(rec.pr!)?.[1];
         const postOnPr = (text: string) => {
           try {

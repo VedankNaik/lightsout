@@ -9,7 +9,7 @@ import { initTarget } from "./init.ts";
 import { outcomeLines } from "./report.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, canMoveOn, findReply, flushPings, resume, retry, shouldStopWatching, start, startedReport, watchRound } from "./run.ts";
-import { defaultHome, listTasks, loadTaskRecord, statusLines } from "./task.ts";
+import { defaultHome, listTasks, loadTaskRecord, markWrong, saveTask, statusLines } from "./task.ts";
 import { LockedError, withTargetLock } from "./lock.ts";
 import { resumePickup } from "./after-merge.ts";
 import { activityFile, appendActivity } from "./activity.ts";
@@ -47,6 +47,23 @@ if (command === "report") {
     process.exit(2);
   }
   console.log(outcomeLines(targetName, loadTarget(join(root, "targets", `${targetName}.json`)), defaultHome(), Date.now(), days).join("\n"));
+  process.exit(0);
+}
+if (command === "mark") {
+  const [runId, verdict] = words;
+  if (!targetName || !runId || verdict !== "wrong") {
+    console.error("usage: pnpm lightsout mark <target> <run id> wrong  (a stopped or held Task that should not have been rejected)");
+    process.exit(2);
+  }
+  try {
+    const rec = loadTaskRecord(targetName, runId);
+    markWrong(rec);
+    saveTask(rec);
+    console.log(`${runId} marked as wrongly rejected`);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
   process.exit(0);
 }
 if (command === "follow") {
@@ -265,6 +282,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       "       pnpm lightsout status [<target>]",
       "       pnpm lightsout follow [<target>]",
       "       pnpm lightsout report <target> [--days <n>]  (reverts = `git revert` commits only; a hand-written fix PR doesn't count)",
+      "       pnpm lightsout mark <target> <run id> wrong",
       "       pnpm lightsout init <target> <path>",
       "       pnpm lightsout bench --init <target>",
       "       pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--baseline]",
