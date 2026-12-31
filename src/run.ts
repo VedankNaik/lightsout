@@ -787,7 +787,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     const session = total.sessionId ?? opts.resume;
     // A run without a total (timeout, spawn error) must not reset the stored one.
     if (session && total.costUsd > 0 && !total.costUnknown) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
-    if (total.sealedSeen) notePeek(rec, "the agent's tool calls or output");
+    if (total.sealedSeen || (rec.sealMarker && [total.text, total.stdout, total.stderr].some((t) => t?.includes(rec.sealMarker!)))) notePeek(rec, "the agent's tool calls or output");
     const changed = fingerprintDiff(before, gitCodeFingerprint(opts.cwd));
     return changed.length ? { ...run, ok: false, reason: `the agent changed git config or hooks, which later run as the user: ${changed.join(", ")}` } : run;
   } };
