@@ -16,7 +16,7 @@ import { humanOnlyFiles, mergeHoldReason, parseNameStatus } from "./hold.ts";
 import { appendActivity } from "./activity.ts";
 import { ping, pingText } from "./notify.ts";
 import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
-import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
+import { allAssumptions, listTasks, saveTask, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, msg, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
 import { reviewRevision } from "./review.ts";
@@ -654,6 +654,12 @@ export const NETWORK_STOP =/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not r
 function pickUp(targetName: string, target: Target, home: string, deps: Deps, room = Infinity, started: string[] = []): number[] {
   const picked: number[] = [];
   try {
+    // An unreadable record can't say which issue it was, so it might be picked up a second time: pause pickup until the file is fixed or removed.
+    const bad = unreadableRecords(targetName, home);
+    if (bad.length) {
+      warn(home, targetName, `pickup paused: unreadable Task record ${bad.join(", ")}; fix or remove it`);
+      return picked;
+    }
     const tasks = listTasks(targetName, home);
     if (tasks.some((r) => r.state !== "waiting" && r.state !== "done" && r.state !== "stopped")) return picked;
     const seen = new Set(tasks.map((r) => r.task.source));

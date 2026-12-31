@@ -8,7 +8,12 @@ import { Assumption } from "./result.ts";
 export const STATES = ["intake", "seal", "plan", "build", "verify", "ship", "waiting", "done", "stopped"] as const;
 export type State = (typeof STATES)[number];
 
+/** The record layout this version writes. Bump it with a migration step in `migrate` when the layout changes. */
+export const RECORD_VERSION = 1;
+
 const TaskRecord = z.object({
+  /** Layout version of the record; absent on records written before versions existed (treated as 0). */
+  schemaVersion: z.number().optional(),
   target: z.string(),
   runId: z.string(),
   task: z.object({ id: z.string(), title: z.string(), body: z.string(), source: z.string(), url: z.string().optional() }),
@@ -102,7 +107,20 @@ export const allAssumptions = (r: TaskRecord) => [...(r.assumptions ?? []), ...(
 export const defaultHome = () => join(homedir(), ".lightsout");
 const dirOf = (home: string, target: string) => join(home, "tasks", target);
 
+/** Bring a parsed-JSON record from an older layout up to the current one. Throws on one from a newer version. */
+function migrate(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null) return raw;
+  const v = (raw as { schemaVersion?: unknown }).schemaVersion ?? 0;
+  if (typeof v !== "number") return raw;
+  if (v > RECORD_VERSION) throw new Error(`record has schema version ${v}, newer than this lightsout knows (${RECORD_VERSION})`);
+  // Version 0 -> 1: only the version field was added; later layout changes get their steps here.
+  return { ...raw, schemaVersion: RECORD_VERSION };
+}
+
+const parseRecord = (file: string): TaskRecord => TaskRecord.parse(migrate(JSON.parse(readFileSync(file, "utf8"))));
+
 export function saveTask(rec: TaskRecord, home = defaultHome()): void {
+  rec.schemaVersion = RECORD_VERSION;
   if (rec.bench) {
     // Bench records stay out of `tasks/`, so watch, status and pickup never see them.
     mkdirSync(rec.runDir, { recursive: true });
@@ -127,17 +145,40 @@ export function saveTask(rec: TaskRecord, home = defaultHome()): void {
 }
 
 export function loadTaskRecord(target: string, runId: string, home = defaultHome()): TaskRecord {
-  return TaskRecord.parse(JSON.parse(readFileSync(join(dirOf(home, target), `${runId}.json`), "utf8")));
+  return parseRecord(join(dirOf(home, target), `${runId}.json`));
 }
 
-/** Records of one target, or of all when none is given, oldest first. */
-export function listTasks(target?: string, home = defaultHome()): TaskRecord[] {
+type Scan = { tasks: TaskRecord[]; bad: { path: string; error: string }[] };
+
+function scan(target: string | undefined, home: string): Scan {
+  const out: Scan = { tasks: [], bad: [] };
   const root = join(home, "tasks");
-  if (!existsSync(root)) return [];
-  const targets = target ? [target] : readdirSync(root);
-  return targets
-    .flatMap((t) => (existsSync(dirOf(home, t)) ? readdirSync(dirOf(home, t)).filter((f) => f.endsWith(".json")).map((f) => loadTaskRecord(t, f.slice(0, -5), home)) : []))
-    .sort((a, b) => a.runId.localeCompare(b.runId));
+  if (!existsSync(root)) return out;
+  for (const t of target ? [target] : readdirSync(root)) {
+    const dir = dirOf(home, t);
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+      try {
+        out.tasks.push(parseRecord(join(dir, f)));
+      } catch (e) {
+        out.bad.push({ path: join(dir, f), error: (e as Error).message.split("\n")[0] });
+      }
+    }
+  }
+  out.tasks.sort((a, b) => a.runId.localeCompare(b.runId));
+  return out;
+}
+
+/** Records of one target, or of all when none is given, oldest first. A record that can't be read is skipped with a warning naming its file (see `unreadableRecords`). */
+export function listTasks(target?: string, home = defaultHome()): TaskRecord[] {
+  const { tasks, bad } = scan(target, home);
+  for (const b of bad) console.warn(`lightsout: skipping unreadable Task record ${b.path}: ${b.error}`);
+  return tasks;
+}
+
+/** Paths of the records of a target (or all) that can't be read. Pickup pauses while there are any. */
+export function unreadableRecords(target?: string, home = defaultHome()): string[] {
+  return scan(target, home).bad.map((b) => b.path);
 }
 
 /** Move active records whose process ended (no pid, or pid not alive on this host) to `stopped`. A record from another host is left alone. No ticket comment or ping. */
