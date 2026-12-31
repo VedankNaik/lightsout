@@ -2,13 +2,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { isAbsolute, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { appendActivity } from "./activity.ts";
-import { agentEnvFor } from "./git.ts";
 
 /** Exit code when the wall-clock timer fired. */
 export const TIMEOUT_EXIT = 124;
-
-/** Environment variable holding the JSON list of extra variable names the Target passes on to claude. */
-export const PASS_ENV = "LIGHTSOUT_PASS_ENV";
 
 /** The command that kills a process and everything it started. */
 export function killCommand(platform: string, pid: number): { command: string; args: string[] } | { signalGroup: number } {
@@ -62,11 +58,7 @@ if (import.meta.main) {
   if (rest[0] === "--feed") [feed, rest] = [rest.slice(1, 4), rest.slice(4)];
   const [command, ...args] = rest;
   // detached makes the child a process group leader, so process.kill(-pid) reaches its descendants.
-  // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
-  // The user's own sessions on this Target share the per-repo auto memory; builds must not read or write it.
-  const passEnv: string[] = JSON.parse(process.env[PASS_ENV] ?? "[]");
-  const env = { ...agentEnvFor(passEnv), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
-  const child = spawn(command, args, { env, stdio: ["inherit", "pipe", "inherit"], detached: process.platform !== "win32" });
+  const child = spawn(command, args, { stdio: ["inherit", "pipe", "inherit"], detached: process.platform !== "win32" });
   let result = "";
   createInterface({ input: child.stdout! }).on("line", (line) => {
     const e = readEvent(line, process.cwd());
