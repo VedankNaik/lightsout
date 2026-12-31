@@ -30,11 +30,11 @@ _Avoid_: guess, default
 
 ## Asking
 
-**Readiness check**:
+**Readiness check** (planned, not built):
 A judgement, made before any code is read, of whether a Task's text is clear enough to start.
 _Avoid_: triage, grooming
 
-**Intent check**:
+**Intent check** (planned, not built):
 A judgement, made by a separate agent after exploring the code, of whether to ask about each open point or to assume.
 _Avoid_: uncertainty check, self-check
 
@@ -53,7 +53,7 @@ A repository lightsout works on. It receives Deliveries but never holds any of l
 _Avoid_: project, client repo, host repo
 
 **Intake**:
-Where a Task comes from: the command line, a markdown file, a GitHub issue, an Azure Boards work item or a Jira ticket.
+Where a Task comes from: the command line, a markdown file, a GitHub issue, or an Azure Boards work item. A Jira ticket is planned, not built.
 _Avoid_: source, input, trigger
 
 **Gate**:
@@ -61,7 +61,7 @@ The checks lightsout runs itself, outside the agent's reach, to decide whether a
 _Avoid_: CI, checks, verification, review gate (in factory writing that means the human decision point)
 
 **Sealed tests**:
-Acceptance tests written from the Task alone, without seeing the code, and locked before the build so the agent can't change them. Part of the Gate.
+Acceptance tests written from the Task, by an agent working in a checkout of the code as it was before the Task (so it sees the existing code, not the Task's changes), and locked before the build so the agent can't change them. Part of the Gate.
 _Avoid_: wall, holdout tests, agent-written tests
 
 **Delivery**:

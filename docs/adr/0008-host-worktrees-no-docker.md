@@ -4,7 +4,7 @@ lightsout runs each Task's agent directly on the host, in a git worktree of the 
 
 This changes what "outside the agent's reach" means for the Gate (ADR 0006). There is no wall now, only ordering and separate processes:
 
-- the Gate runs in lightsout's own process after the agent has exited and its processes are killed;
+- the Gate runs in lightsout's own process after the agent process has exited. lightsout kills the agent's process tree only when the call times out, so a process the agent started and left running can outlive the call and still be running during the Gate (killing leftovers before the Gate is a separate, open change);
 - sealed tests are copied into the worktree only after the agent exits, and are checked by hash;
 - lightsout, not the agent, pushes and opens the PR.
 
