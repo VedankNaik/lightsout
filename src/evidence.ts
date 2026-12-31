@@ -34,7 +34,9 @@ export function screenshotSection(web: string | undefined, folder: string, names
  * Returns the PR section. Throws when a file is missing or not a PNG, or the push fails.
  */
 export function publishScreenshots(o: { repo: string; dir: string; names: string[]; folder: string }): string {
-  const web = githubWebUrl(git(o.repo, ["remote", "get-url", "origin"]));
+  const remote = git(o.repo, ["remote", "get-url", "origin"]);
+  // A non-GitHub origin still gets an image link, built on the remote's own address.
+  const web = githubWebUrl(remote) ?? remote.replace(/\\/g, "/").replace(/\.git\/?$/, "").replace(/ /g, "%20");
   const files = o.names.map((name) => {
     const file = join(o.dir, name);
     if (!existsSync(file)) throw new Error(`screenshot not written by the private check: ${name}`);
