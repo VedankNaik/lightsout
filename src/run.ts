@@ -721,11 +721,12 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
     log(home, rec, total.ok ? `agent: finished, $${run.costUsd.toFixed(2)}` : `agent: ${total.reason}`);
     // Booked here, per call, so a later call in the same Gate repair loop sees what the earlier ones spent.
     rec.costUsd += run.costUsd;
+    if (total.costUnknown) rec.unknownCostCalls = (rec.unknownCostCalls ?? 0) + 1;
     if (run.costUsd > 0) bookDay(rec, run.costUsd);
     rec.turns = (rec.turns ?? 0) + (run.turns ?? 0);
     const session = total.sessionId ?? opts.resume;
     // A run without a total (timeout, spawn error) must not reset the stored one.
-    if (session && total.costUsd > 0) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
+    if (session && total.costUsd > 0 && !total.costUnknown) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
     const changed = fingerprintDiff(before, gitCodeFingerprint(opts.cwd));
     return changed.length ? { ...run, ok: false, reason: `the agent changed git config or hooks, which later run as the user: ${changed.join(", ")}` } : run;
   } };

@@ -9,6 +9,8 @@ export type AgentRun = {
   ok: boolean;
   reason: string;
   costUsd: number;
+  /** The call's real cost is unknown (it timed out); `costUsd` then holds the whole budget it was given, counted as spent. */
+  costUnknown?: boolean;
   sessionId?: string;
   /** Turns the call used, when claude reports them. */
   turns?: number;
@@ -84,7 +86,8 @@ export function runAgent(o: {
   });
   const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
   if (r.error) return { ...base, ok: false, reason: r.error.message };
-  if (r.status === TIMEOUT_EXIT) return { ...base, ok: false, reason: `agent timed out after ${o.timeoutMs / 60_000} minutes` };
+  // No result event arrives on a timeout, so the cost is unknown: count the call's full budget as spent.
+  if (r.status === TIMEOUT_EXIT) return { ...base, costUsd: o.maxBudgetUsd, costUnknown: true, ok: false, reason: `agent timed out after ${o.timeoutMs / 60_000} minutes` };
   return { ...base, ...readOutput(r.stdout, r.status) };
 }
 

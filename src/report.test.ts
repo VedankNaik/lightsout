@@ -54,3 +54,10 @@ test("a git revert of the merge commit counts; no revert does not", () => {
   git(repo, ["revert", "-m", "1", "--no-edit", "HEAD"]);
   expect(outcomeLines("t", targetAt(repo), home, NOW)).toContain("reverted 1 of 1 merged (100%)");
 });
+
+test("a timed-out call's cost is shown as unknown, not as plain dollars", () => {
+  const home = tmp();
+  saveTask(rec("1", { state: "stopped", reason: "agent timed out", costUsd: 3, unknownCostCalls: 1 }), home);
+  const lines = outcomeLines("t", targetAt(tmp()), home, NOW, 30);
+  expect(lines[1]).toContain("cost unknown for 1 timed-out call");
+});

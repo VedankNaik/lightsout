@@ -90,9 +90,10 @@ export function outcomeLines(targetName: string, target: Target, home = defaultH
   const sum = (l: typeof tasks) => l.reduce((s, t) => s + t.costUsd, 0);
   const mergedCost = sum(merged);
   const perMerged = merged.length ? `${money(mergedCost / merged.length)} per merged Task` : "no merged Tasks to average";
+  const unknown = tasks.reduce((n, t) => n + (t.unknownCostCalls ?? 0), 0);
   const lines = [
     `Tasks ${tasks.length}: merged ${merged.length}, held ${held.length}, stopped ${stopped.length}, other ${other}`,
-    `cost ${money(sum(tasks))} total, ${perMerged}, ${money(sum(rest))} on Tasks that didn't merge`,
+    `cost ${money(sum(tasks))} total, ${perMerged}, ${money(sum(rest))} on Tasks that didn't merge${unknown ? `; cost unknown for ${unknown} timed-out call${unknown === 1 ? "" : "s"}, counted at their full budget, so the real cost is lower` : ""}`,
   ];
 
   const reverts = merged.length ? revertedShas(commits) : [];
