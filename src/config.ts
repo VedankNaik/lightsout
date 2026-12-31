@@ -41,6 +41,8 @@ export const Target = z.object({
   hold: z.array(z.string()).default([]),
   // ADR 0006: a shell command line for the private check, run in the fresh checkout after the Gate and sealed tests. Read from this Target file, never from the worktree.
   privateCheck: z.string().optional(),
+  // A shell command run once in `path` after lightsout merges a PR, with LIGHTSOUT_MERGE_COMMIT and LIGHTSOUT_PR_URL set. A failure is recorded, pinged and pauses pickup until `resume-pickup`. Read from this Target file, never from the worktree.
+  afterMerge: z.string().trim().min(1).optional(),
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),

@@ -15,6 +15,7 @@ import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues,
 import { humanOnlyFiles, mergeHoldReason, parseNameStatus } from "./hold.ts";
 import { appendActivity, readFeed } from "./activity.ts";
 import { ping, pingText } from "./notify.ts";
+import { mergeCommitOf, pausePickup, pickupPausedReason, runAfterMerge } from "./after-merge.ts";
 import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
 import { allAssumptions, bookDay, listTasks, localDay, spentOnDay, saveTask, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, msg, refSha, unresolvedAfterRepair } from "./sync.ts";
@@ -218,7 +219,7 @@ function reviewHeld(rec: TaskRecord, target: Target, home: string, deps: Deps, a
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; ready?: typeof readyPr; state?: typeof prState; checks?: typeof prChecks; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; ready?: typeof readyPr; state?: typeof prState; checks?: typeof prChecks; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers; afterMerge?: typeof runAfterMerge; mergeCommit?: typeof mergeCommitOf };
 const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, ready: readyPr, state: prState, checks: prChecks, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
 
 const inFlight = new Set<Promise<void>>();
@@ -438,6 +439,47 @@ function openBlockersOf(target: Target, body: string, n: number, deps: Deps): nu
 /** How long after delivery a PR's checks may take before the merge is given up. */
 export const CHECKS_LIMIT_MINUTES = 60;
 
+/** Run the Target's `afterMerge` command, once per Task. A failure is recorded, pinged on every channel and pauses pickup. Never throws. */
+function runAfterMergeOnce(rec: TaskRecord, target: Target, home: string, deps: Deps): void {
+  if (!target.afterMerge || rec.afterMerge || rec.bench) return;
+  try {
+    // The PR's merge commit from the host; failing that, the tip of the local base, which the merge just moved.
+    let commit = (deps.mergeCommit ?? mergeCommitOf)(target.path, rec.pr!);
+    if (!commit) {
+      try {
+        commit = refSha(target.path, target.base) || undefined;
+      } catch {}
+    }
+    rec.afterMerge = (deps.afterMerge ?? runAfterMerge)(target.afterMerge, target.path, rec.pr!, commit);
+  } catch (e) {
+    rec.afterMerge = { ok: false, at: new Date().toISOString(), detail: msg(e) };
+  }
+  saveTask(rec, home);
+  if (rec.afterMerge.ok) return void log(home, rec, "ship: afterMerge passed");
+  log(home, rec, `ship: afterMerge failed: ${rec.afterMerge.detail}`);
+  try {
+    pausePickup(home, rec.target, `afterMerge failed for ${rec.task.title} (${rec.pr})`);
+  } catch (e) {
+    warn(home, rec.target, `could not pause pickup: ${msg(e)}`);
+  }
+  const text = `${rec.target}: the afterMerge command failed after ${rec.task.title} merged. Pickup is paused until: lightsout resume-pickup ${rec.target}\n${rec.pr}`;
+  const channels = target.notify.map((c) => ({ ...c, on: ["stopped" as const] }));
+  const fail = (e: unknown) => {
+    rec.pingError = (e as Error).message ?? String(e);
+    saveTask(rec, home);
+    appendActivity(home, rec.target, `${rec.task.source} ${rec.runId} ping failed: ${rec.pingError}`);
+  };
+  try {
+    const p: Promise<void> = Promise.resolve(deps.ping(channels, "stopped", text, rec.pr)).then((errs) => {
+      if (errs?.length) fail(new Error(errs.join("; ")));
+    }, fail);
+    inFlight.add(p);
+    void p.finally(() => inFlight.delete(p));
+  } catch (e) {
+    fail(e);
+  }
+}
+
 /**
  * One attempt to merge a delivered PR whose checks may still be running (`rec.mergePending`). Merges when the checks pass;
  * leaves the PR open with `mergeError` when they fail or take too long; otherwise keeps `mergePending` so `watch` looks again.
@@ -468,6 +510,7 @@ export function settleMerge(rec: TaskRecord, target: Target, home: string, deps:
     rec.mergeError = undefined;
     rec.merged = true;
     log(home, rec, "ship: merged");
+    runAfterMergeOnce(rec, target, home, deps);
   } catch (e) {
     stop(msg(e));
   }
@@ -672,6 +715,12 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps, ro
   const picked: number[] = [];
   try {
     if (dailyLimitReached(targetName, target, home, now)) return picked;
+    const paused = pickupPausedReason(home, targetName);
+    if (paused) {
+      const text = `pickup paused: ${paused}; run: lightsout resume-pickup ${targetName}`;
+      if (!readFeed(home, targetName).some((l) => l.startsWith(localDay(now)) && l.includes(text))) warn(home, targetName, text);
+      return picked;
+    }
     // An unreadable record can't say which issue it was, so it might be picked up a second time: pause pickup until the file is fixed or removed.
     const bad = unreadableRecords(targetName, home);
     if (bad.length) {
@@ -960,6 +1009,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           rec.mergePending = undefined;
           rec.mergeError = undefined;
           log(home, rec, "ship: the PR was already merged");
+          runAfterMergeOnce(rec, target, home, deps);
         }
       }
       const canMerge = !rec.merged && target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);

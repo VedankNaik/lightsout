@@ -11,6 +11,7 @@ import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, canMoveOn, findReply, flushPings, resume, retry, shouldStopWatching, start, startedReport, watchRound } from "./run.ts";
 import { defaultHome, listTasks, loadTaskRecord, statusLines } from "./task.ts";
 import { LockedError, withTargetLock } from "./lock.ts";
+import { resumePickup } from "./after-merge.ts";
 import { activityFile, appendActivity } from "./activity.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -80,6 +81,14 @@ if (command === "follow") {
     }
   }, 1000);
   await new Promise(() => {}); // runs until Ctrl+C
+}
+if (command === "resume-pickup") {
+  if (!targetName) {
+    console.error("usage: pnpm lightsout resume-pickup <target>");
+    process.exit(2);
+  }
+  console.log(resumePickup(defaultHome(), targetName) ? `pickup resumed for ${targetName}` : `pickup was not paused for ${targetName}`);
+  process.exit(0);
 }
 if (command === "init") {
   const [path] = words;
@@ -250,6 +259,7 @@ if (command !== "run" || !targetName || words.length === 0) {
       '       pnpm lightsout resume <target> <run id> [--reply "<text>"]',
       "       pnpm lightsout retry <target> <run id>",
       "       pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once] [--max <n>]",
+      "       pnpm lightsout resume-pickup <target>",
       "       pnpm lightsout schedule <target> [--every <minutes>]",
       "       pnpm lightsout unschedule <target>",
       "       pnpm lightsout status [<target>]",
