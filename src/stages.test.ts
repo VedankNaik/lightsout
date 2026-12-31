@@ -10,9 +10,9 @@ describe("timedStage", () => {
     const now = () => t;
     timedStage(r, "fresh", () => {
       r.costUsd += 1; t += 10_000;
-      timedStage(r, "reviews", () => { r.costUsd += 2; t += 5_000; }, now);
+      timedStage(r, "review", () => { r.costUsd += 2; t += 5_000; }, now);
     }, now);
-    expect(r.stages).toEqual({ reviews: { costUsd: 2, seconds: 5 }, fresh: { costUsd: 1, seconds: 10 } });
+    expect(r.stages).toEqual({ review: { costUsd: 2, seconds: 5 }, fresh: { costUsd: 1, seconds: 10 } });
   });
   it("adds up repeated stages", () => {
     const r = rec();

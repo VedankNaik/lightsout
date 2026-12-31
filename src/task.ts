@@ -102,10 +102,10 @@ const TaskRecord = z.object({
   bench: z.boolean().optional(),
   /** Agent turns used so far, summed over every call. */
   turns: z.number().optional(),
-  /** Cost and wall time per stage (seal, plan, build, gate, sealed, repair, fresh, reviews, strength, heldReview, sync), summed over every attempt. Absent on older records. */
+  /** Cost and wall time per stage (seal, plan, build, gate, sealed, repair, fresh, review, strength, heldPr, sync), summed over every attempt. Absent on older records. */
   stages: z.record(z.string(), z.object({ costUsd: z.number(), seconds: z.number() })).optional(),
   /** A person marked this stopped or held Task as wrongly rejected (`lightsout mark <target> <run id> wrong`). */
-  markedWrong: z.object({ at: z.string() }).optional(),
+  markedWrong: z.boolean().optional(),
   /** Repair rounds the agent was asked for (Gate, sealed tests, fresh checkout). */
   repairRounds: z.number().optional(),
 });
@@ -154,9 +154,9 @@ export function timedStage<T>(rec: TaskRecord, stage: string, fn: () => T, now =
 }
 
 /** Mark a stopped or held Task as wrongly rejected. Throws when the Task was not rejected. */
-export function markWrong(rec: TaskRecord, now = new Date()): void {
+export function markWrong(rec: TaskRecord): void {
   if (rec.merged || !(rec.state === "stopped" || rec.mergeHeld)) throw new Error(`Task ${rec.runId} was not rejected: only a stopped or held Task can be marked`);
-  rec.markedWrong = { at: now.toISOString() };
+  rec.markedWrong = true;
 }
 
 export const allAssumptions = (r: TaskRecord) => [...(r.assumptions ?? []), ...(r.lightsoutAssumptions ?? [])];

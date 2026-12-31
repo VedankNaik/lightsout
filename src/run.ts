@@ -924,7 +924,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           privateCheck: target.privateCheck ? {command:target.privateCheck,base:refSha(worktree,rec.syncedBase ?? base),sealedRun:sealed?.command ?? "", env} : undefined,
           review: reviews && dir && head ? cwd => {
             log(home, rec, "verify: " + reviews.map(r => r.name).join(", "));
-            return timedStage(rec, "reviews", () => reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:agentOpts }));
+            return timedStage(rec, "review", () => reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:agentOpts }));
           } : undefined,
         });
       });
@@ -1029,7 +1029,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         }
       }
       if (canMerge && reviewable && rec.mergeHeld) {
-        const review = timedStage(rec, "heldReview", () => reviewHeld(rec, target, home, deps, agentOpts, reviewable.reason, reviewable.diff));
+        const review = timedStage(rec, "heldPr", () => reviewHeld(rec, target, home, deps, agentOpts, reviewable.reason, reviewable.diff));
         const num = /(\d+)\/?$/.exec(rec.pr!)?.[1];
         const postOnPr = (text: string) => {
           try {

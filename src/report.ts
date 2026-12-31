@@ -46,6 +46,7 @@ function landingCommit(commits: BaseCommit[], head: string | undefined, branch: 
   return undefined;
 }
 
+const duration = (sec: number) => (sec < 60 ? `${Math.round(sec)}s` : `${Number((sec / 60).toFixed(1))} min`);
 const money = (n: number) => `$${n.toFixed(2)}`;
 
 /** "first 60 chars of reason (count)" for each distinct reason. */
@@ -117,7 +118,7 @@ export function outcomeLines(targetName: string, target: Target, home = defaultH
     lines.push(`cost and time per stage${note}:`);
     const all = [...totals.values()].reduce((s, v) => s + v.costUsd, 0);
     for (const [k, v] of [...totals].sort((a, b) => b[1].costUsd - a[1].costUsd || b[1].seconds - a[1].seconds))
-      lines.push(`  ${k}: ${money(v.costUsd)}${all > 0 ? ` (${Math.round((v.costUsd / all) * 100)}%)` : ""}, ${(v.seconds / 60).toFixed(1)} min`);
+      lines.push(`  ${k}: ${money(v.costUsd)}${all > 0 ? ` (${Math.round((v.costUsd / all) * 100)}%)` : ""}, ${duration(v.seconds)}`);
   }
   return lines;
 }
