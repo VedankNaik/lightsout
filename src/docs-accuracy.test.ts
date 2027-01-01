@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const adr = read("docs/adr/0008-host-worktrees-no-docker.md");
-const glossary = read("GLOSSARY.md");
+const glossary = read("GLOSSARY.md").replace(/\r\n/g, "\n");
 const readme = read("README.md");
 
 // The definition paragraph of a glossary term (bold name to the next blank line).

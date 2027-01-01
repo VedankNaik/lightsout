@@ -66,6 +66,8 @@ export const Target = z.object({
       maxDailyUsd: z.number().positive().optional(),
       wallMinutes: z.number().positive().default(120),
       repairRounds: z.number().int().nonnegative().default(2),
+      // Time limit for each setup, Gate and sealed-test command (default 30 minutes, see commandLimitMs); a command that runs longer is killed with everything it started.
+      commandMinutes: z.number().positive().default(30),
     })
     .prefault({}),
 }).superRefine((t, ctx) => {
@@ -86,7 +88,9 @@ export const Target = z.object({
     if (!isHeld(rel, t.hold)) fail(word, "must live outside the Target's path, which the agent controls, or under a hold entry");
   });
 });
-export type Target = z.infer<typeof Target>;
+// commandMinutes is optional in the type so a Target built by hand need not list it; parsing always fills it.
+type Parsed = z.infer<typeof Target>;
+export type Target = Omit<Parsed, "caps"> & { caps: Omit<Parsed["caps"], "commandMinutes"> & { commandMinutes?: number } };
 
 export function loadTarget(file: string): Target {
   const parsed = Target.safeParse(JSON.parse(readFileSync(file, "utf8")));
@@ -100,6 +104,9 @@ export function loadRunnableTarget(file: string): Target {
   if (!target.gate.some((c) => c.trim() !== "")) throw new Error(`${file}: "gate" needs at least one non-blank command; without one nothing is checked before delivery`);
   return target;
 }
+
+/** Time limit in ms for each setup, Gate and sealed-test command: caps.commandMinutes, 30 minutes when unset. */
+export const commandLimitMs = (caps: { commandMinutes?: number }) => (caps.commandMinutes ?? 30) * 60_000;
 
 /** The model and plugins for a stage: the stage's own setting, else the Target's. */
 export function stageSettings(target: Pick<Target, "model" | "plugins" | "stages">, stage: "seal" | "build" | "review"): { model: string; plugins: string[] } {
