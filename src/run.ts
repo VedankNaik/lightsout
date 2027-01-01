@@ -807,7 +807,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
   let outcome: Outcome = "failed";
   let removed = false;
   const commandMs = commandLimitMs(target.caps);
-  const agentOpts = { cwd: worktree, prompt: "", maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, ...stageSettings(target, "build") };
+  const agentOpts = { cwd: worktree, prompt: "", maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, stallMs: (target.caps.stallMinutes ?? 15) * 60_000, ...stageSettings(target, "build") };
   const sealOpts = { ...agentOpts, ...stageSettings(target, "seal") };
   const reviewOpts = { ...agentOpts, ...stageSettings(target, "review") };
 

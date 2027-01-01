@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { killCommand, readEvent, TIMEOUT_EXIT } from "./agent-runner.ts";
+import { killCommand, readEvent, STALL_EXIT, TIMEOUT_EXIT } from "./agent-runner.ts";
 
 const runner = fileURLToPath(new URL("./agent-runner.ts", import.meta.url));
 
@@ -64,4 +64,29 @@ test("the wrapper feeds tool calls to the Activity feed, prints only the result 
   expect(r.stdout).toBe(result);
   expect(r.status).toBe(3);
   expect(readFileSync(join(home, "activity-t.log"), "utf8")).toMatch(/^\S+ \S+ file:a\.md 1-x Edit src\/b\.ts\n$/);
+});
+
+const runFake = (script: string, stall: string) => {
+  const dir = mkdtempSync(join(tmpdir(), "runner-"));
+  const fake = join(dir, "claude.js");
+  writeFileSync(fake, script);
+  return spawnSync(process.execPath, [runner, "20000", "--stall", stall, process.execPath, fake], { encoding: "utf8", timeout: 20_000 });
+};
+
+test("an agent that goes quiet is ended with the stall exit", () => {
+  const r = runFake(`console.log(JSON.stringify({type:"system"})); setTimeout(() => {}, 60000);`, "800");
+  expect(r.status).toBe(STALL_EXIT);
+});
+
+test("a wait for a tool result is not quiet", () => {
+  const r = runFake(
+    `console.log(JSON.stringify({type:"assistant",message:{content:[{type:"tool_use",id:"t1",name:"Bash",input:{command:"slow"}}]}}));
+setTimeout(() => {
+  console.log(JSON.stringify({type:"user",message:{content:[{type:"tool_result",tool_use_id:"t1"}]}}));
+  console.log(JSON.stringify({type:"result",result:"ok"}));
+}, 2000);`,
+    "600",
+  );
+  expect(r.status).toBe(0);
+  expect(r.stdout).toContain('"result":"ok"');
 });

@@ -56,7 +56,7 @@ function ship(files: string[], review: (prompt: string) => AgentRun, hold: strin
     issues: () => [],
     issueState: () => "CLOSED",
   };
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: true, hold, sealed: { run: "node {files}" }, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as unknown as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate: false, merge: true, hold, sealed: { run: "node {files}" }, notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, stallMinutes: 15, repairRounds: 0 } } as unknown as Target;
   const rec = start("t", target, "Add a thing", home, deps);
   rec.task.source = "github:5";
   const out = advance(rec, target, home, deps);

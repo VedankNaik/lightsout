@@ -38,7 +38,7 @@ function setup(planGate = false) {
     issues: () => [],
     issueState: () => "CLOSED",
   } as Deps;
-  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate, merge: false, hold: [], notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, repairRounds: 0 } } as Target;
+  const target = { path: repo, base: "main", intake: "text", delivery: "pr", instructions: "", planGate, merge: false, hold: [], notify: [], ask: { timeoutHours: 8 }, setup: [], gate: [], model: "m", plugins: [], caps: { maxTurns: 1, maxBudgetUsd: 100, wallMinutes: 1, stallMinutes: 15, repairRounds: 0 } } as Target;
   return { home, deps, target };
 }
 

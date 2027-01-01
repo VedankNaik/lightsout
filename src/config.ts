@@ -65,6 +65,8 @@ export const Target = z.object({
       // Optional spending limit per local day for the Target: once reached, `watch` starts no new Task until the next day. Resumed and retried Tasks still run.
       maxDailyUsd: z.number().positive().optional(),
       wallMinutes: z.number().positive().default(120),
+      // Ends an agent call that sends no event this long; the wait for a tool result does not count..
+      stallMinutes: z.number().positive().default(15),
       repairRounds: z.number().int().nonnegative().default(2),
       // Time limit for each setup, Gate and sealed-test command (default 30 minutes, see commandLimitMs); a command that runs longer is killed with everything it started.
       commandMinutes: z.number().positive().default(30),
@@ -88,9 +90,9 @@ export const Target = z.object({
     if (!isHeld(rel, t.hold)) fail(word, "must live outside the Target's path, which the agent controls, or under a hold entry");
   });
 });
-// commandMinutes is optional in the type so a Target built by hand need not list it; parsing always fills it.
+// commandMinutes and stallMinutes are optional in the type so a Target built by hand need not list it; parsing always fills it.
 type Parsed = z.infer<typeof Target>;
-export type Target = Omit<Parsed, "caps"> & { caps: Omit<Parsed["caps"], "commandMinutes"> & { commandMinutes?: number } };
+export type Target = Omit<Parsed, "caps"> & { caps: Omit<Parsed["caps"], "commandMinutes" | "stallMinutes"> & { commandMinutes?: number; stallMinutes?: number } };
 
 export function loadTarget(file: string): Target {
   const parsed = Target.safeParse(JSON.parse(readFileSync(file, "utf8")));

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { TIMEOUT_EXIT } from "./agent-runner.ts";
+import { STALL_EXIT, TIMEOUT_EXIT } from "./agent-runner.ts";
 import { agentEnv } from "./git.ts";
 
 const runner = fileURLToPath(new URL("./agent-runner.ts", import.meta.url));
@@ -61,6 +61,8 @@ export function runAgent(o: {
   maxTurns: number;
   maxBudgetUsd: number;
   timeoutMs: number;
+  /** End the call when no event arrives for this long, not counting the wait for a tool result. Off when left out. */
+  stallMs?: number;
   /** Session to continue, for a repair round. */
   resume?: string;
   /** Plan mode: the agent reads but changes nothing, and its last message is the plan. */
@@ -76,9 +78,10 @@ export function runAgent(o: {
 }): AgentRun {
   const args = agentArgs(o);
   // The wrapper owns the timer: spawnSync's timeout would kill claude but not the processes it started (dev servers).
+  const stall = o.stallMs ? ["--stall", String(o.stallMs)] : [];
   const feed = o.feed ? ["--feed", o.feed.home, o.feed.target, o.feed.prefix] : [];
   const mark = o.sealMarker ? ["--marker", o.sealMarker] : [];
-  const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), ...feed, ...mark, "claude", ...args], {
+  const r = spawnSync(process.execPath, [runner, String(o.timeoutMs), ...stall, ...feed, ...mark, "claude", ...args], {
     cwd: o.cwd,
     input: agentInput(o.prompt, o.images),
     encoding: "utf8",
@@ -93,6 +96,7 @@ export function runAgent(o: {
   if (r.error) return { ...base, ok: false, reason: r.error.message };
   // No result event arrives on a timeout, so the cost is unknown: count the call's full budget as spent.
   if (r.status === TIMEOUT_EXIT) return { ...base, costUsd: o.maxBudgetUsd, costUnknown: true, ok: false, reason: `agent timed out after ${o.timeoutMs / 60_000} minutes` };
+  if (r.status === STALL_EXIT) return { ...base, costUsd: o.maxBudgetUsd, costUnknown: true, ok: false, reason: `agent stalled: no output for ${(o.stallMs ?? 0) / 60_000} minutes` };
   return { ...base, ...readOutput(r.stdout, r.status) };
 }
 
