@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCommands } from "./gate.ts";
+import { runCommands, timeoutReason } from "./gate.ts";
 import { git, gitOk } from "./git.ts";
 
 /** Ignored and untracked paths in a worktree (folders collapsed, so `node_modules/` is one entry). */
@@ -36,18 +36,22 @@ export function freshCheck(o: {
   /** ADR 0006: the Target's private check; runs last, only when everything else passed. */
   privateCheck?: { command: string; base: string; sealedRun: string; env?: NodeJS.ProcessEnv };
   review?: (checkout: string) => PrivateVerdict;
-}): { ok: boolean; output: string; missing: string[]; verdict?: PrivateVerdict } {
+  /** Time limit for each setup, Gate and sealed command. */
+  commandTimeoutMs?: number;
+}): { ok: boolean; output: string; missing: string[]; verdict?: PrivateVerdict; timedOut?: string } {
   const dir = mkdtempSync(join(tmpdir(), "lightsout-fresh-"));
   const path = join(dir, "checkout");
   try {
     git(o.worktree, ["worktree", "add", "-q", "--detach", path, "HEAD"]);
     let output = "";
-    const run = (commands: string[]) => {
-      const r = runCommands(path, commands, { passEnv: o.passEnv });
+    let timedOut: string | undefined;
+    const run = (commands: string[], what: string) => {
+      const r = runCommands(path, commands, { passEnv: o.passEnv, timeoutMs: o.commandTimeoutMs });
       output += r.output;
+      if (r.timedOut !== undefined) timedOut = timeoutReason(what, r.timedOut, o.commandTimeoutMs!);
       return r.ok;
     };
-    let ok = run(o.setup) && run(o.gate);
+    let ok = run(o.setup, "setup") && run(o.gate, "Gate");
     if (ok && o.sealed) {
       for (const f of o.sealed.files) {
         const p = join(path, f.path);
@@ -56,8 +60,9 @@ export function freshCheck(o: {
           ok = false;
         }
       }
-      ok = ok && run([o.sealed.command]);
+      ok = ok && run([o.sealed.command], "sealed test");
     }
+    if (timedOut) return { ok: false, output, missing: [], timedOut };
     if (ok && o.privateCheck) {
       const r = runCommands(path, [o.privateCheck.command], { passEnv: o.passEnv, env: { ...o.privateCheck.env, LIGHTSOUT_BASE: o.privateCheck.base, LIGHTSOUT_SEALED_RUN: o.privateCheck.sealedRun }, timeoutMs: PRIVATE_CHECK_TIMEOUT_MS });
       output += r.output;

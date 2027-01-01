@@ -20,3 +20,7 @@ We change lightsout's prompts, Gate rules and models without knowing whether a c
 ## Consequences
 
 A suite file holds Target code context (task text, test contents) outside the Target, under the same gitignore as the Target configs. Old records need their PR head and a merge-commit history (lightsout merges with `--merge`) to recover a base. A Task whose PR branch was deleted and whose commit can't be found is skipped by `--init`, with a reason. Because the bench reuses `advance`, every later change to the pipeline is measured by the bench automatically, and could also break it. Ticket 3's tests cover the `bench` branches in `advance`.
+
+## Addendum: a plain Claude Code baseline
+
+`bench <target> --baseline` also gives each suite Task to one plain agent call (`runAgent`, same model, turns, time and `caps.maxBudgetUsd`) in its own clone of the base commit: the Task text and the Target's instructions, no sealed tests feedback, no repair rounds, no reviews. The result is then scored like a replay: the Gate, the sealed tests and the private check in a fresh checkout. The report shows both per Task, then pass rate, cost and minutes for each side over the (Task, run) pairs both answered, with the number of Tasks and runs. Baseline results are saved in the same results file (`baseline`). The suite holds only Tasks lightsout already merged, which favours lightsout, and the output says so.

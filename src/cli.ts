@@ -9,8 +9,9 @@ import { initTarget } from "./init.ts";
 import { outcomeLines } from "./report.ts";
 import { scheduleArgs, unscheduleArgs } from "./schedule.ts";
 import { advance, canMoveOn, findReply, flushPings, resume, retry, shouldStopWatching, start, startedReport, watchRound } from "./run.ts";
-import { defaultHome, listTasks, loadTaskRecord, statusLines } from "./task.ts";
+import { defaultHome, listTasks, loadTaskRecord, markWrong, saveTask, statusLines } from "./task.ts";
 import { LockedError, withTargetLock } from "./lock.ts";
+import { resumePickup } from "./after-merge.ts";
 import { activityFile, appendActivity } from "./activity.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -48,6 +49,23 @@ if (command === "report") {
   console.log(outcomeLines(targetName, loadTarget(join(root, "targets", `${targetName}.json`)), defaultHome(), Date.now(), days).join("\n"));
   process.exit(0);
 }
+if (command === "mark") {
+  const [runId, verdict] = words;
+  if (!targetName || !runId || verdict !== "wrong") {
+    console.error("usage: pnpm lightsout mark <target> <run id> wrong  (a stopped or held Task that should not have been rejected)");
+    process.exit(2);
+  }
+  try {
+    const rec = loadTaskRecord(targetName, runId);
+    markWrong(rec);
+    saveTask(rec);
+    console.log(`${runId} marked as wrongly rejected`);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  process.exit(0);
+}
 if (command === "follow") {
   // The status, the feed's last lines, then every new Activity as it is written, until Ctrl+C. Polls the files: fs.watch misses appends on some drives.
   const home = defaultHome();
@@ -81,6 +99,14 @@ if (command === "follow") {
   }, 1000);
   await new Promise(() => {}); // runs until Ctrl+C
 }
+if (command === "resume-pickup") {
+  if (!targetName) {
+    console.error("usage: pnpm lightsout resume-pickup <target>");
+    process.exit(2);
+  }
+  console.log(resumePickup(defaultHome(), targetName) ? `pickup resumed for ${targetName}` : `pickup was not paused for ${targetName}`);
+  process.exit(0);
+}
 if (command === "init") {
   const [path] = words;
   if (!targetName || !path) {
@@ -101,7 +127,7 @@ if (command === "bench") {
   const isInit = targetName === "--init" || words[0] === "--init";
   const name = targetName === "--init" ? words[0] : words[0] === "--init" ? words[1] : targetName;
   if (!name || name.startsWith("--")) {
-    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--resume]\n       pnpm lightsout bench --init <target>");
+    console.error("usage: pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--resume] [--baseline]\n       pnpm lightsout bench --init <target>");
     process.exit(2);
   }
   if (!isInit) {
@@ -119,7 +145,7 @@ if (command === "bench") {
       const suiteFile = join(root, "targets", `${name}.bench.json`);
       const target = loadRunnableTarget(configFile);
       if (!existsSync(suiteFile)) throw new Error(`no suite at ${suiteFile}; run: pnpm lightsout bench --init ${name}`);
-      const { lines, file } = benchRun({ name, target, suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume") });
+      const { lines, file } = benchRun({ name, target, suiteFile, configFile, root, runs, model: flag("--model"), resume: words.includes("--resume"), baseline: words.includes("--baseline") });
       console.log(`${lines.join("\n")}\nWrote ${file}`);
     } catch (e) {
       console.error((e as Error).message);
@@ -250,14 +276,16 @@ if (command !== "run" || !targetName || words.length === 0) {
       '       pnpm lightsout resume <target> <run id> [--reply "<text>"]',
       "       pnpm lightsout retry <target> <run id>",
       "       pnpm lightsout watch <target> [--every <minutes>] [--until-idle | --once] [--max <n>]",
+      "       pnpm lightsout resume-pickup <target>",
       "       pnpm lightsout schedule <target> [--every <minutes>]",
       "       pnpm lightsout unschedule <target>",
       "       pnpm lightsout status [<target>]",
       "       pnpm lightsout follow [<target>]",
       "       pnpm lightsout report <target> [--days <n>]  (reverts = `git revert` commits only; a hand-written fix PR doesn't count)",
+      "       pnpm lightsout mark <target> <run id> wrong",
       "       pnpm lightsout init <target> <path>",
       "       pnpm lightsout bench --init <target>",
-      "       pnpm lightsout bench <target> [--runs <k>] [--model <id>]",
+      "       pnpm lightsout bench <target> [--runs <k>] [--model <id>] [--baseline]",
     ].join("\n"),
   );
   process.exit(2);

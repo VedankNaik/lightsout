@@ -67,6 +67,8 @@ export function mutationRun(o: {
   sealedPaths: string[];
   cap: number;
   timeLimitMs?: number;
+  /** Time limit for the setup commands. */
+  setupTimeoutMs?: number;
   /** Removes the temporary directory; replaceable so a test can make it fail. */
   removeDir?: (dir: string) => void;
 }): Mutation | undefined {
@@ -75,7 +77,7 @@ export function mutationRun(o: {
   const path = join(dir, "checkout");
   try {
     git(o.worktree, ["worktree", "add", "-q", "--detach", path, "HEAD"]);
-    if (!runCommands(path, o.setup, { passEnv: o.passEnv }).ok) return undefined;
+    if (!runCommands(path, o.setup, { passEnv: o.passEnv, timeoutMs: o.setupTimeoutMs }).ok) return undefined;
     const sealed = new Set(o.sealedPaths);
     const changed = parseChangedLines(git(path, ["-c", "core.quotepath=false", "diff", "-U0", "--ignore-cr-at-eol", "--no-color", "--no-ext-diff", "--no-renames", `${o.base}..HEAD`]));
     const perFile = new Map<string, Candidate[]>();

@@ -5,17 +5,17 @@ import { defaultHome, listTasks } from "./task.ts";
 
 const git = (cwd: string, args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
 
-interface BaseCommit { sha: string; parents: string[]; subject: string; body: string }
+interface BaseCommit { sha: string; parents: string[]; subject: string; body: string; at: number }
 
 /** The base's history, read with one `git log`. Reads origin's base (fetched), else the local base; never creates a commit. Empty when the base can't be read. */
 function readBase(target: Target): BaseCommit[] {
   const ref = existingBaseRef(target.path, target.base);
   if (!ref) return [];
-  const log = git(target.path, ["log", ref, "--format=%H%x1f%P%x1f%s%x1f%B%x1e"]);
+  const log = git(target.path, ["log", ref, "--format=%H%x1f%P%x1f%s%x1f%B%x1f%ct%x1e"]);
   if (log.status !== 0) return [];
   return log.stdout.split("\x1e").map((r) => r.replace(/^\n/, "")).filter((r) => r.trim()).map((r) => {
-    const [sha = "", parents = "", subject = "", body = ""] = r.split("\x1f");
-    return { sha: sha.trim(), parents: parents.split(" ").filter(Boolean), subject, body };
+    const [sha = "", parents = "", subject = "", body = "", ct = ""] = r.split("\x1f");
+    return { sha: sha.trim(), parents: parents.split(" ").filter(Boolean), subject, body, at: Number(ct) * 1000 };
   });
 }
 
@@ -46,6 +46,43 @@ function landingCommit(commits: BaseCommit[], head: string | undefined, branch: 
   return undefined;
 }
 
+const FIX_DAYS = 14;
+const isFixSubject = (s: string) => /^fix(:|\()/i.test(s.trim());
+
+/** Fix commits made within FIX_DAYS of a Task landing that changed lines the Task added: a hint, not proof. Blames the lines each fix removed or rewrote and checks whether they came from the Task's own commits. */
+function followUpFixes(target: Target, commits: BaseCommit[], landing: string): BaseCommit[] {
+  const land = commits.find((c) => c.sha === landing);
+  if (!land || !Number.isFinite(land.at)) return [];
+  const ref = existingBaseRef(target.path, target.base);
+  if (!ref) return [];
+  const words = (out: string) => out.split(/\s+/).filter(Boolean);
+  const mine = new Set(land.parents.length > 1 ? words(git(target.path, ["rev-list", `${land.parents[0]}..${land.sha}`]).stdout) : [land.sha]);
+  const after = new Set(words(git(target.path, ["rev-list", `${land.sha}..${ref}`]).stdout));
+  const found: BaseCommit[] = [];
+  for (const c of commits) {
+    if (!after.has(c.sha) || c.parents.length !== 1 || !isFixSubject(c.subject)) continue;
+    if (c.at < land.at || c.at - land.at > FIX_DAYS * 86_400_000) continue;
+    const diff = git(target.path, ["diff", "--no-color", "--no-renames", "-U0", c.parents[0]!, c.sha]);
+    if (diff.status !== 0) continue;
+    let file: string | undefined;
+    let hit = false;
+    for (const line of diff.stdout.split("\n")) {
+      if (line.startsWith("--- ")) file = line === "--- /dev/null" ? undefined : line.slice(6);
+      const h = /^@@ -(\d+)(?:,(\d+))? /.exec(line);
+      if (!h || !file) continue;
+      const n = h[2] === undefined ? 1 : Number(h[2]);
+      if (n === 0) continue;
+      const from = Number(h[1]);
+      const blame = git(target.path, ["blame", "--porcelain", "-L", `${from},${from + n - 1}`, c.parents[0]!, "--", file]);
+      if (blame.status !== 0) continue;
+      if (blame.stdout.split("\n").some((l) => /^[0-9a-f]{40} /.test(l) && mine.has(l.slice(0, 40)))) { hit = true; break; }
+    }
+    if (hit) found.push(c);
+  }
+  return found;
+}
+
+const duration = (sec: number) => (sec < 60 ? `${Math.round(sec)}s` : `${Number((sec / 60).toFixed(1))} min`);
 const money = (n: number) => `$${n.toFixed(2)}`;
 
 /** "first 60 chars of reason (count)" for each distinct reason. */
@@ -99,8 +136,30 @@ export function outcomeLines(targetName: string, target: Target, home = defaultH
   const reverts = merged.length ? revertedShas(commits) : [];
   const reverted = merged.filter((t) => [landing.get(t), t.head].some((sha) => sha && reverts.some((r) => sameSha(sha, r)))).length;
   lines.push(`reverted ${reverted} of ${merged.length} merged${merged.length ? ` (${Math.round((reverted / merged.length) * 100)}%)` : ""}`);
+  if (merged.length) {
+    const fixed = merged.map((t) => ({ t, fixes: landing.get(t) ? followUpFixes(target, commits, landing.get(t)!) : [] })).filter((x) => x.fixes.length);
+    lines.push(`follow-up fixes ${fixed.length} of ${merged.length} merged (a \`fix:\` commit within ${FIX_DAYS} days that changed lines the Task added; a hint, check the commits)`);
+    for (const { t, fixes } of fixed) for (const f of fixes) lines.push(`  ${t.task.id}: ${f.sha.slice(0, 8)} ${f.subject}`);
+  }
   if (held.length) lines.push(`held ${held.length}: ${reasons(held.map((t) => t.mergeHeld))}`);
   if (waited.length) lines.push(`waited for a person ${waited.length}`);
   if (stopped.length) lines.push(`stopped ${stopped.length}: ${reasons(stopped.map((t) => t.reason))}`);
+  const rejected = tasks.filter((t) => !isMerged(t) && (t.mergeHeld || t.state === "stopped"));
+  lines.push(`marked wrong ${rejected.filter((t) => t.markedWrong).length} of ${rejected.length} rejected (stopped or held)`);
+
+  const totals = new Map<string, { costUsd: number; seconds: number }>();
+  const withStages = tasks.filter((t) => t.stages);
+  for (const t of withStages) for (const [k, v] of Object.entries(t.stages!)) {
+    const e = totals.get(k) ?? { costUsd: 0, seconds: 0 };
+    totals.set(k, { costUsd: e.costUsd + v.costUsd, seconds: e.seconds + v.seconds });
+  }
+  if (totals.size === 0) lines.push("cost and time per stage: no data yet (older records don't have it)");
+  else {
+    const note = withStages.length < tasks.length ? ` (${withStages.length} of ${tasks.length} Tasks have it)` : "";
+    lines.push(`cost and time per stage${note}:`);
+    const all = [...totals.values()].reduce((s, v) => s + v.costUsd, 0);
+    for (const [k, v] of [...totals].sort((a, b) => b[1].costUsd - a[1].costUsd || b[1].seconds - a[1].seconds))
+      lines.push(`  ${k}: ${money(v.costUsd)}${all > 0 ? ` (${Math.round((v.costUsd / all) * 100)}%)` : ""}, ${duration(v.seconds)}`);
+  }
   return lines;
 }
