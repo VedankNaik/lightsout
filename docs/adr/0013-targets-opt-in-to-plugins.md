@@ -16,3 +16,7 @@ Skills reach a run through two channels, and lightsout chooses neither:
 ## Consequences
 
 A plugin path usually contains its version, so a plugin update can leave a Target pointing at a missing folder. Loading the Target fails on a missing or relative path, so this shows up before a run starts rather than as a run without its skills.
+
+## Per-stage settings
+
+A Target may add `stages.seal`, `stages.build` and `stages.review`, each with an optional `model` and `plugins`. A missing setting falls back to the Target's own; a stage `plugins` list replaces the Target's list (an empty list means none). Repairs, syncing and the sealed-test loop resume the builder's session, so they use `build`. `review` covers the configured reviews and the held-PR review. lightsout still ships and recommends none.

@@ -65,8 +65,17 @@ export function readEvent(line: string, cwd: string): { tools: string[]; result?
   return { tools };
 }
 
+/** The result event with a flag: the sealed-file marker turned up in the agent's stream. */
+export function markSeen(result: string): string {
+  try {
+    return JSON.stringify({ ...JSON.parse(result), lightsoutSealedSeen: true });
+  } catch {
+    return result;
+  }
+}
+
 /**
- * Usage: node agent-runner.ts <timeoutMs> [--stall <ms>] [--feed <home> <target> <prefix>] <command> [args...].
+ * Usage: node agent-runner.ts <timeoutMs> [--stall <ms>] [--feed <home> <target> <prefix>] [--marker <text>] <command> [args...].
  * Runs claude with stdin passed through, reads its `stream-json` output, writes each tool call to the Target's Activity feed
  * as "<prefix> <tool>", ends the call (exit 125) when no event arrives for --stall ms (the wait between a tool call and its result does not count), and prints only the last result event, which is what `--output-format json` would have printed.
  */
@@ -76,6 +85,8 @@ if (import.meta.main) {
   let stallMs = 0;
   if (rest[0] === "--stall") [stallMs, rest] = [Number(rest[1]), rest.slice(2)];
   if (rest[0] === "--feed") [feed, rest] = [rest.slice(1, 4), rest.slice(4)];
+  let marker = "";
+  if (rest[0] === "--marker") [marker, rest] = [rest[1]!, rest.slice(2)];
   const [command, ...args] = rest;
   // detached makes the child a process group leader, so process.kill(-pid) reaches its descendants.
   const child = spawn(command, args, { stdio: ["inherit", "pipe", "inherit"], detached: process.platform !== "win32" });
@@ -95,7 +106,9 @@ if (import.meta.main) {
     }, stallMs);
   };
   rearm();
+  let seen = false;
   createInterface({ input: child.stdout! }).on("line", (line) => {
+    if (marker && line.includes(marker)) seen = true;
     const ids = readToolIds(line);
     for (const id of ids.started) pending.add(id);
     for (const id of ids.finished) pending.delete(id);
@@ -115,6 +128,6 @@ if (import.meta.main) {
   child.on("close", (code) => {
     clearTimeout(timer);
     clearTimeout(stallTimer);
-    process.stdout.write(result, () => process.exit(timedOut ? TIMEOUT_EXIT : stalled ? STALL_EXIT : (code ?? 1)));
+    process.stdout.write(seen && result ? markSeen(result) : result, () => process.exit(timedOut ? TIMEOUT_EXIT : stalled ? STALL_EXIT : (code ?? 1)));
   });
 }

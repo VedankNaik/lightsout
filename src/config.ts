@@ -9,6 +9,9 @@ function words(command: string): string[] {
   return [...command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? "");
 }
 
+const pluginFolders = z.array(z.string().refine((p) => isAbsolute(p) && existsSync(p), { error: (i) => `plugin folder not found (absolute path needed): ${i.input}` }));
+const StageSettings = z.object({ model: z.string().optional(), plugins: pluginFolders.optional() });
+
 export const Target = z.object({
   path: z.string(),
   base: z.string().default("main"),
@@ -41,11 +44,17 @@ export const Target = z.object({
   hold: z.array(z.string()).default([]),
   // ADR 0006: a shell command line for the private check, run in the fresh checkout after the Gate and sealed tests. Read from this Target file, never from the worktree.
   privateCheck: z.string().optional(),
+  // ADR 0019: PNG names the private check writes to $LIGHTSOUT_EVIDENCE; a delivered PR shows them, stored on the `lightsout-evidence` branch. Off unless listed.
+  screenshots: z.array(z.string().regex(/^[\w-]+\.png$/)).min(1).max(12).optional(),
+  // A shell command run once in `path` after lightsout merges a PR, with LIGHTSOUT_MERGE_COMMIT and LIGHTSOUT_PR_URL set. A failure is recorded, pinged and pauses pickup until `resume-pickup`. Read from this Target file, never from the worktree.
+  afterMerge: z.string().trim().min(1).optional(),
   setup: z.array(z.string()).default([]),
   gate: z.array(z.string()).default([]),
   model: z.string().default("claude-sonnet-5-5"),
   // Claude Code plugin folders for every agent call (ADR 0013). The Target opts in; lightsout assumes none.
-  plugins: z.array(z.string().refine((p) => isAbsolute(p) && existsSync(p), { error: (i) => `plugin folder not found (absolute path needed): ${i.input}` })).default([]),
+  plugins: pluginFolders.default([]),
+  // Optional per-stage model and plugins; each falls back to the Target's own. A stage `plugins` list replaces the Target's (an empty list means none).
+  stages: z.object({ seal: StageSettings.optional(), build: StageSettings.optional(), review: StageSettings.optional() }).optional(),
   notify: z.array(Channel).default(process.platform === "win32" ? [{ kind: "toast", on: ["waiting", "done", "stopped"] }] : []),
   ask: z.object({ timeoutHours: z.number().positive().default(8) }).prefault({}),
   // maxBudgetUsd covers the whole Task, all agent calls together; each call gets what is left.
@@ -53,10 +62,14 @@ export const Target = z.object({
     .object({
       maxTurns: z.number().int().positive().default(150),
       maxBudgetUsd: z.number().positive().default(15),
+      // Optional spending limit per local day for the Target: once reached, `watch` starts no new Task until the next day. Resumed and retried Tasks still run.
+      maxDailyUsd: z.number().positive().optional(),
       wallMinutes: z.number().positive().default(120),
       // Ends an agent call that sends no event this long; the wait for a tool result does not count..
       stallMinutes: z.number().positive().default(15),
       repairRounds: z.number().int().nonnegative().default(2),
+      // Time limit for each setup, Gate and sealed-test command (default 30 minutes, see commandLimitMs); a command that runs longer is killed with everything it started.
+      commandMinutes: z.number().positive().default(30),
     })
     .prefault({}),
 }).superRefine((t, ctx) => {
@@ -77,7 +90,9 @@ export const Target = z.object({
     if (!isHeld(rel, t.hold)) fail(word, "must live outside the Target's path, which the agent controls, or under a hold entry");
   });
 });
-export type Target = z.infer<typeof Target>;
+// commandMinutes and stallMinutes are optional in the type so a Target built by hand need not list it; parsing always fills it.
+type Parsed = z.infer<typeof Target>;
+export type Target = Omit<Parsed, "caps"> & { caps: Omit<Parsed["caps"], "commandMinutes" | "stallMinutes"> & { commandMinutes?: number; stallMinutes?: number } };
 
 export function loadTarget(file: string): Target {
   const parsed = Target.safeParse(JSON.parse(readFileSync(file, "utf8")));
@@ -90,4 +105,13 @@ export function loadRunnableTarget(file: string): Target {
   const target = loadTarget(file);
   if (!target.gate.some((c) => c.trim() !== "")) throw new Error(`${file}: "gate" needs at least one non-blank command; without one nothing is checked before delivery`);
   return target;
+}
+
+/** Time limit in ms for each setup, Gate and sealed-test command: caps.commandMinutes, 30 minutes when unset. */
+export const commandLimitMs = (caps: { commandMinutes?: number }) => (caps.commandMinutes ?? 30) * 60_000;
+
+/** The model and plugins for a stage: the stage's own setting, else the Target's. */
+export function stageSettings(target: Pick<Target, "model" | "plugins" | "stages">, stage: "seal" | "build" | "review"): { model: string; plugins: string[] } {
+  const s = target.stages?.[stage];
+  return { model: s?.model ?? target.model, plugins: s?.plugins ?? target.plugins };
 }

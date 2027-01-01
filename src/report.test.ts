@@ -54,3 +54,22 @@ test("a git revert of the merge commit counts; no revert does not", () => {
   git(repo, ["revert", "-m", "1", "--no-edit", "HEAD"]);
   expect(outcomeLines("t", targetAt(repo), home, NOW)).toContain("reverted 1 of 1 merged (100%)");
 });
+
+test("a timed-out call's cost is shown as unknown, not as plain dollars", () => {
+  const home = tmp();
+  saveTask(rec("1", { state: "stopped", reason: "agent timed out", costUsd: 3, unknownCostCalls: 1 }), home);
+  const lines = outcomeLines("t", targetAt(tmp()), home, NOW, 30);
+  expect(lines[1]).toContain("cost unknown for 1 timed-out call");
+});
+
+test("per-stage cost and time, and rejections marked wrong; records without stages still count", () => {
+  const home = tmp();
+  saveTask(rec("1", { merged: true, costUsd: 1, stages: { build: { costUsd: 0.75, seconds: 120 }, seal: { costUsd: 0.25, seconds: 60 } } }), home);
+  saveTask(rec("2", { state: "stopped", reason: "x", costUsd: 1, markedWrong: true, stages: { build: { costUsd: 1, seconds: 60 } } }), home);
+  saveTask(rec("3", { mergeHeld: "y", costUsd: 0 }), home);
+  const lines = outcomeLines("t", targetAt(tmp()), home, NOW, 30);
+  expect(lines).toContain("marked wrong 1 of 2 rejected (stopped or held)");
+  expect(lines).toContain("cost and time per stage (2 of 3 Tasks have it):");
+  expect(lines).toContain("  build: $1.75 (88%), 3 min");
+  expect(lines).toContain("  seal: $0.25 (13%), 1 min");
+});

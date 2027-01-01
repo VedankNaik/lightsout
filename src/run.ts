@@ -1,23 +1,28 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { withTargetLock } from "./lock.ts";
+import { evidenceDir, publishScreenshots } from "./evidence.ts";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readOutput, runAgent, type AgentRun } from "./agent.ts";
-import type { Target } from "./config.ts";
-import { deliver, isAzureRemote, mergePr, prBody, prChecks, readyPr } from "./delivery.ts";
+import { commandLimitMs, stageSettings, type Target } from "./config.ts";
+import { deliver, isAzureRemote, mergePr, prBody, prChecks, prState, readyPr } from "./delivery.ts";
 import { tidyFiles } from "./tidy.ts";
-import { gateWithRepairs, runCommands } from "./gate.ts";
+import { gateWithRepairs, runCommands, timeoutReason } from "./gate.ts";
 import { mutationRun, mutationSection } from "./mutate.ts";
 import { freshCheck, freshRepairPrompt, freshStopReason, privateRepairPrompt, privateStopReason } from "./fresh.ts";
 import { fingerprintDiff, git, gitCodeFingerprint, gitOk } from "./git.ts";
 import { blockersOf, fetchComments, isApproval, issueOf, issueState, listIssues, loadTask,planComment, postStatus, noteComment, questionComment, repliesAfterQuestion, statusComment, workItemOf } from "./intake.ts";
 import { humanOnlyFiles, mergeHoldReason, parseNameStatus } from "./hold.ts";
-import { appendActivity } from "./activity.ts";
+import { appendActivity, readFeed } from "./activity.ts";
 import { ping, pingText } from "./notify.ts";
+import { mergeCommitOf, pausePickup, pickupPausedReason, runAfterMerge } from "./after-merge.ts";
+import { newSealMarker, stripSealMarker, withSealMarker } from "./sealmark.ts";
 import { HeldReview, heldReviewJsonSchema, parseResult, resultJsonSchema, SealFiles, type HeldReviewResult, sealFilesJsonSchema } from "./result.ts";
-import { allAssumptions, listTasks, saveTask, stopInterrupted, type State, type TaskRecord } from "./task.ts";
+import { allAssumptions, bookDay, listTasks, localDay, spentOnDay, saveTask, timedStage, stopInterrupted, unreadableRecords, type State, type TaskRecord } from "./task.ts";
 import { fetchBase, mergeBase, msg, refSha, unresolvedAfterRepair } from "./sync.ts";
 import { addWorktree, baseRef } from "./worktree.ts";
+import { commandsSection } from "./commands.ts";
 import { reviewRevision } from "./review.ts";
 import { openBlockers, type Task } from "./intake.ts";
 
@@ -63,7 +68,7 @@ const replyText = (rec: TaskRecord): string =>
   : rec.reply ?? "";
 
 /** The one place the sealed command line is built from the target's `run` template. */
-function sealedCommand(run: string, paths: string[]): string {
+export function sealedCommand(run: string, paths: string[]): string {
   return run.replaceAll("{files}", paths.map((p) => `"${p}"`).join(" "));
 }
 
@@ -123,8 +128,10 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
   const scratch = join(home, "worktrees", rec.target, `${rec.runId}-seal`);
   try {
     git(target.path, ["worktree", "add", "-q", "--detach", scratch, rec.base]);
-    const setup = runCommands(scratch, target.setup);
+    const limit = commandLimitMs(target.caps);
+    const setup = runCommands(scratch, target.setup, { timeoutMs: limit });
     writeFileSync(join(rec.runDir, "sealed.log"), setup.output);
+    if (setup.timedOut !== undefined) return timeoutReason("setup", setup.timedOut, limit);
     if (!setup.ok) return "setup failed in the sealed scratch worktree, see sealed.log";
     const prompt = sealPrompt(rec.task.body, target.instructions, sealed.instructions ?? "");
     writeFileSync(join(rec.runDir, "seal-prompt.md"), prompt);
@@ -139,19 +146,22 @@ function seal(rec: TaskRecord, target: Target, home: string, deps: Deps, agentOp
       return "sealer returned no valid { files } result";
     }
     const out: { path: string; sha256: string }[] = [];
+    const marker = newSealMarker();
     for (const f of files) {
       const abs = resolve(scratch, f);
       const rel = relative(scratch, abs);
       if (rel.startsWith("..") || isAbsolute(rel) || !existsSync(abs) || !statSync(abs).isFile()) return `sealer listed a file that is not in the repository: ${f}`;
       const dest = join(rec.runDir, "sealed", rel);
       mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(abs, dest);
+      writeFileSync(dest, withSealMarker(readFileSync(abs), marker));
       out.push({ path: rel.replaceAll("\\", "/"), sha256: createHash("sha256").update(readFileSync(abs)).digest("hex") });
     }
-    const run = runCommands(scratch, [sealedCommand(sealed.run, out.map((f) => f.path))]);
+    const run = runCommands(scratch, [sealedCommand(sealed.run, out.map((f) => f.path))], { timeoutMs: limit });
     writeFileSync(join(rec.runDir, "sealed.log"), run.output);
+    if (run.timedOut !== undefined) return timeoutReason("sealed test", run.timedOut, limit);
     if (run.ok) return "sealed tests pass before any change, so they test nothing";
     rec.sealed = out;
+    rec.sealMarker = marker;
     return "";
   } finally {
     removeWorktree(target.path, scratch);
@@ -217,8 +227,8 @@ function reviewHeld(rec: TaskRecord, target: Target, home: string, deps: Deps, a
 }
 
 /** The parts of a Run that reach outside: the agent, the Gate, Delivery and the ticket comment. Tests swap them. */
-export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; ready?: typeof readyPr; checks?: typeof prChecks; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers };
-const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, ready: readyPr, checks: prChecks, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
+export type Deps = { agent: typeof runAgent; gate: typeof gateWithRepairs; deliver: typeof deliver; merge: typeof mergePr; ready?: typeof readyPr; state?: typeof prState; checks?: typeof prChecks; post: typeof postStatus; comments: typeof fetchComments; ping: typeof ping; load: typeof loadTask; issues: typeof listIssues; issueState: typeof issueState; blockers?: typeof openBlockers; afterMerge?: typeof runAfterMerge; mergeCommit?: typeof mergeCommitOf };
+const realDeps: Deps = { agent: runAgent, gate: gateWithRepairs, deliver, merge: mergePr, ready: readyPr, state: prState, checks: prChecks, post: postStatus, comments: fetchComments, ping, load: loadTask, issues: listIssues, issueState };
 
 const inFlight = new Set<Promise<void>>();
 /** Wait for pings still on their way. The CLI calls this once before it exits; the run flow never does. */
@@ -381,13 +391,14 @@ function runSealed(home: string, rec: TaskRecord, target: Target, worktree: stri
         saveTask(rec, home);
       }
       mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(join(runDir, "sealed", f.path), dest);
+      writeFileSync(dest, stripSealMarker(readFileSync(join(runDir, "sealed", f.path))));
       copied.push(f.path);
       if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== f.sha256) return { ok: false, output: "", reason: `sealed file changed since sealing: ${f.path}` };
     }
-    const run = runCommands(worktree, [sealedCommand(target.sealed!.run, files)]);
+    const limit = commandLimitMs(target.caps);
+    const run = runCommands(worktree, [sealedCommand(target.sealed!.run, files)], { timeoutMs: limit });
     writeFileSync(join(runDir, "sealed.log"), run.output);
-    return { ...run, reason: "" };
+    return { ...run, reason: run.timedOut !== undefined ? timeoutReason("sealed test", run.timedOut, limit) : "" };
   };
   const remove = () => copied.forEach((f) => rmSync(join(worktree, f), { force: true }));
   let sealedRun = check();
@@ -399,7 +410,7 @@ function runSealed(home: string, rec: TaskRecord, target: Target, worktree: stri
     if (!a.ok) { sealedRun.reason = `sealed repair round ${round}: ${a.reason}`; break; }
     rec.sessionId = a.sessionId ?? rec.sessionId;
     commitLeft();
-    const g = deps.gate({ cwd: worktree, base, gate: target.gate, rounds: 0, sessionId: rec.sessionId, repair: () => a });
+    const g = deps.gate({ cwd: worktree, base, gate: target.gate, timeoutMs: commandLimitMs(target.caps), rounds: 0, sessionId: rec.sessionId, repair: () => a });
     writeFileSync(join(runDir, "gate.log"), g.output);
     if (!g.ok) { sealedRun.reason = g.reason; break; }
     commitLeft();
@@ -437,6 +448,47 @@ function openBlockersOf(target: Target, body: string, n: number, deps: Deps): nu
 /** How long after delivery a PR's checks may take before the merge is given up. */
 export const CHECKS_LIMIT_MINUTES = 60;
 
+/** Run the Target's `afterMerge` command, once per Task. A failure is recorded, pinged on every channel and pauses pickup. Never throws. */
+function runAfterMergeOnce(rec: TaskRecord, target: Target, home: string, deps: Deps): void {
+  if (!target.afterMerge || rec.afterMerge || rec.bench) return;
+  try {
+    // The PR's merge commit from the host; failing that, the tip of the local base, which the merge just moved.
+    let commit = (deps.mergeCommit ?? mergeCommitOf)(target.path, rec.pr!);
+    if (!commit) {
+      try {
+        commit = refSha(target.path, target.base) || undefined;
+      } catch {}
+    }
+    rec.afterMerge = (deps.afterMerge ?? runAfterMerge)(target.afterMerge, target.path, rec.pr!, commit);
+  } catch (e) {
+    rec.afterMerge = { ok: false, at: new Date().toISOString(), detail: msg(e) };
+  }
+  saveTask(rec, home);
+  if (rec.afterMerge.ok) return void log(home, rec, "ship: afterMerge passed");
+  log(home, rec, `ship: afterMerge failed: ${rec.afterMerge.detail}`);
+  try {
+    pausePickup(home, rec.target, `afterMerge failed for ${rec.task.title} (${rec.pr})`);
+  } catch (e) {
+    warn(home, rec.target, `could not pause pickup: ${msg(e)}`);
+  }
+  const text = `${rec.target}: the afterMerge command failed after ${rec.task.title} merged. Pickup is paused until: lightsout resume-pickup ${rec.target}\n${rec.pr}`;
+  const channels = target.notify.map((c) => ({ ...c, on: ["stopped" as const] }));
+  const fail = (e: unknown) => {
+    rec.pingError = (e as Error).message ?? String(e);
+    saveTask(rec, home);
+    appendActivity(home, rec.target, `${rec.task.source} ${rec.runId} ping failed: ${rec.pingError}`);
+  };
+  try {
+    const p: Promise<void> = Promise.resolve(deps.ping(channels, "stopped", text, rec.pr)).then((errs) => {
+      if (errs?.length) fail(new Error(errs.join("; ")));
+    }, fail);
+    inFlight.add(p);
+    void p.finally(() => inFlight.delete(p));
+  } catch (e) {
+    fail(e);
+  }
+}
+
 /**
  * One attempt to merge a delivered PR whose checks may still be running (`rec.mergePending`). Merges when the checks pass;
  * leaves the PR open with `mergeError` when they fail or take too long; otherwise keeps `mergePending` so `watch` looks again.
@@ -467,6 +519,7 @@ export function settleMerge(rec: TaskRecord, target: Target, home: string, deps:
     rec.mergeError = undefined;
     rec.merged = true;
     log(home, rec, "ship: merged");
+    runAfterMergeOnce(rec, target, home, deps);
   } catch (e) {
     stop(msg(e));
   }
@@ -508,8 +561,9 @@ export function resume(rec: TaskRecord, target: Target, reply: string, home = jo
 /** Put a stopped Task back in the state it stopped in; the next `advance` continues there, with worktree, branch, session and cost kept. A build that stopped on a missing or invalid result takes the saved agent.json if it parses now. */
 export function retry(rec: TaskRecord, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord {
   if (rec.state !== "stopped") throw new Error(`Task ${rec.runId} is not stopped (${rec.state})`);
-  if (!existsSync(rec.worktree)) throw new Error(`Task ${rec.runId} cannot retry: its worktree is gone (${rec.worktree})`);
   const from = rec.history.at(-2)?.state ?? "intake";
+  // A delivered Task only has to finish: its PR exists and the branch holds the work.
+  if (!existsSync(rec.worktree) && !(from === "ship" && rec.pr)) throw new Error(`Task ${rec.runId} cannot retry: its worktree is gone (${rec.worktree})`);
   const o = { home, target, deps };
   setState(rec, from, o, { reason: undefined, retriedAfter: rec.reason, resultStale: from === "verify" && rec.repairedResult ? true : undefined });
   if (from === "build") {
@@ -531,6 +585,10 @@ export function shouldStopWatching(idleRounds: number): boolean {
 
 /** One watch round: resume every waiting Task of the target that has a reply, one at a time. A Task that errors is skipped, never fatal. Then, if the target has `pickup`, start the next ready tickets. Returns the round's line and whether it was idle. */
 export function watchRound(targetName: string, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps, now = new Date(), room = Infinity): { line: string; idle: boolean; started: string[] } {
+  return withTargetLock(targetName, home, () => watchRoundLocked(targetName, target, home, deps, now, room));
+}
+
+function watchRoundLocked(targetName: string, target: Target, home: string, deps: Deps, now: Date, room: number): { line: string; idle: boolean; started: string[] } {
   stopInterrupted(targetName, home);
   const waiting = listTasks(targetName, home).filter((r) => r.state === "waiting");
   const resumed: string[] = [];
@@ -613,7 +671,7 @@ export function watchRound(targetName: string, target: Target, home = join(homed
     }
   }
   const started: string[] = [];
-  const picked = target.pickup && room > 0 ? pickUp(targetName, target, home, deps, room, started) : [];
+  const picked = target.pickup && room > 0 ? pickUp(targetName, target, home, deps, room, started, now) : [];
   // Idle: nothing happened, and no waiting question could still time out (a high-risk one is final once its note is posted).
   const mayTimeOut = waiting.some((r) => r.state === "waiting" && r.waitingFor?.kind === "question" && ((r.waitingFor.risk === "low" && r.waitingFor.default) || !r.blockedPosted));
   const summary = `waiting ${waiting.length}, resumed ${resumed.join(" ") || "none"}${retried.length ? `, retried ${retried.join(" ")}` : ""}${settled.length || stillPending.length ? `, merge checks: settled ${settled.join(" ") || "none"}, pending ${stillPending.join(" ") || "none"}` : ""}${target.pickup ? `, picked up ${picked.map((n) => `#${n}`).join(" ") || "none"}` : ""}`;
@@ -645,10 +703,39 @@ export function startedReport(targetName: string, runIds: string[], home = join(
 /** Stop reasons caused by the network, not the Task: `watch` retries them after 10 minutes. */
 export const NETWORK_STOP =/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host|Can't reach the API server|error connecting to|Connection timed out|unable to access 'https:\/\//i;
 
+/** Whether today's spend has reached `caps.maxDailyUsd`. Says so once per day in the Activity feed: a round every few minutes must not fill it. */
+function dailyLimitReached(targetName: string, target: Target, home: string, now: Date): boolean {
+  const limit = target.caps.maxDailyUsd;
+  if (limit === undefined) return false;
+  const day = localDay(now);
+  const spent = listTasks(targetName, home).reduce((sum, r) => sum + spentOnDay(r, day), 0);
+  if (spent < limit) return false;
+  const text = `pickup paused: daily limit of $${limit} reached`;
+  if (!readFeed(home, targetName).some((l) => l.startsWith(day) && l.includes(text))) {
+    const full = `${text} ($${spent.toFixed(2)} spent today); starts no new Task until tomorrow`;
+    console.log(full);
+    appendActivity(home, targetName, full, now);
+  }
+  return true;
+}
+
 /** Start and advance the open issues matching `pickup`, oldest first, when no Task of the target is mid-run. Returns the issue numbers started. */
-function pickUp(targetName: string, target: Target, home: string, deps: Deps, room = Infinity, started: string[] = []): number[] {
+function pickUp(targetName: string, target: Target, home: string, deps: Deps, room = Infinity, started: string[] = [], now = new Date()): number[] {
   const picked: number[] = [];
   try {
+    if (dailyLimitReached(targetName, target, home, now)) return picked;
+    const paused = pickupPausedReason(home, targetName);
+    if (paused) {
+      const text = `pickup paused: ${paused}; run: lightsout resume-pickup ${targetName}`;
+      if (!readFeed(home, targetName).some((l) => l.startsWith(localDay(now)) && l.includes(text))) warn(home, targetName, text);
+      return picked;
+    }
+    // An unreadable record can't say which issue it was, so it might be picked up a second time: pause pickup until the file is fixed or removed.
+    const bad = unreadableRecords(targetName, home);
+    if (bad.length) {
+      warn(home, targetName, `pickup paused: unreadable Task record ${bad.join(", ")}; fix or remove it`);
+      return picked;
+    }
     const tasks = listTasks(targetName, home);
     if (tasks.some((r) => r.state !== "waiting" && r.state !== "done" && r.state !== "stopped")) return picked;
     const seen = new Set(tasks.map((r) => r.task.source));
@@ -657,6 +744,8 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps, ro
       try {
         if (seen.has(`github:${issue.number}`) || openBlockersOf(target, issue.body, issue.number, deps).length) continue;
         if (target.github?.issues && !target.github.issues.includes(issue.number)) continue;
+        // Tasks started earlier in this round have spent money: look again before each start.
+        if (dailyLimitReached(targetName, target, home, now)) break;
         const next = start(targetName, target, String(issue.number), home, deps);
         picked.push(issue.number);
         started.push(next.runId);
@@ -671,6 +760,14 @@ function pickUp(targetName: string, target: Target, home: string, deps: Deps, ro
   return picked;
 }
 
+/** Flag the Task: the marker of the stored sealed files turned up in `where`. */
+function notePeek(rec: TaskRecord, where: string) {
+  if (!rec.sealPeek?.includes(where)) rec.sealPeek = [...(rec.sealPeek ?? []), where];
+}
+
+/** The hold reason of a flagged Task, or undefined. */
+export const sealPeekHold = (rec: TaskRecord): string | undefined => rec.sealPeek?.length ? `the builder may have read the sealed tests: their marker turned up in ${rec.sealPeek.join(" and ")}` : undefined;
+
 /** Continue a saved record from its current state until `done` or `stopped`, saving after every change. Writes the ledger line at the end. */
 export function advance(rec: TaskRecord, target: Target, home = join(homedir(), ".lightsout"), deps = realDeps): TaskRecord & { outcome: Outcome } {
   // An agent that touches the shared .git config or hooks stops the Task before lightsout runs any git of its own; nothing is undone.
@@ -684,38 +781,45 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       return { stdout: "", stderr: "", costUsd: 0, ok: false, reason: `Task budget of $${target.caps.maxBudgetUsd} used up ($${rec.costUsd} spent)${retried}` };
     }
     const before = gitCodeFingerprint(opts.cwd);
-    const total = inner({ ...opts, maxBudgetUsd: left + prev, feed: { home, target: rec.target, prefix: `${rec.task.source} ${rec.runId}` } });
+    const total = inner({ ...opts, sealMarker: rec.sealMarker, maxBudgetUsd: left + prev, feed: { home, target: rec.target, prefix: `${rec.task.source} ${rec.runId}` } });
     // `total_cost_usd` of a resumed session is its running total: keep it per session and charge only the difference.
     const run = { ...total, costUsd: Math.max(0, total.costUsd - prev) };
     log(home, rec, total.ok ? `agent: finished, $${run.costUsd.toFixed(2)}` : `agent: ${total.reason}`);
     // Booked here, per call, so a later call in the same Gate repair loop sees what the earlier ones spent.
     rec.costUsd += run.costUsd;
+    if (total.costUnknown) rec.unknownCostCalls = (rec.unknownCostCalls ?? 0) + 1;
+    if (run.costUsd > 0) bookDay(rec, run.costUsd);
     rec.turns = (rec.turns ?? 0) + (run.turns ?? 0);
     const session = total.sessionId ?? opts.resume;
     // A run without a total (timeout, spawn error) must not reset the stored one.
-    if (session && total.costUsd > 0) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
+    if (session && total.costUsd > 0 && !total.costUnknown) rec.sessionCosts = { ...rec.sessionCosts, [session]: total.costUsd };
+    if (total.sealedSeen || (rec.sealMarker && [total.text, total.stdout, total.stderr].some((t) => t?.includes(rec.sealMarker!)))) notePeek(rec, "the agent's tool calls or output");
     const changed = fingerprintDiff(before, gitCodeFingerprint(opts.cwd));
     return changed.length ? { ...run, ok: false, reason: `the agent changed git config or hooks, which later run as the user: ${changed.join(", ")}` } : run;
   } };
   const o = { home, target, deps };
   const { runDir, worktree, base } = rec;
-  const instructions = target.instructions.replaceAll("{issue}", issueOf(rec.task) ?? "");
+  const instructions = [target.instructions.replaceAll("{issue}", issueOf(rec.task) ?? ""), commandsSection(target, "build")].filter(Boolean).join("\n\n");
   const stop = (reason: string, outcome: Outcome = "failed") => {
     setState(rec, "stopped", o, { reason });
     return outcome;
   };
   let outcome: Outcome = "failed";
   let removed = false;
-  const agentOpts = { cwd: worktree, prompt: "", model: target.model, maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, stallMs: target.caps.stallMinutes * 60_000, plugins: target.plugins };
+  const commandMs = commandLimitMs(target.caps);
+  const agentOpts = { cwd: worktree, prompt: "", maxTurns: target.caps.maxTurns, maxBudgetUsd: target.caps.maxBudgetUsd, timeoutMs: target.caps.wallMinutes * 60_000, stallMs: (target.caps.stallMinutes ?? 15) * 60_000, ...stageSettings(target, "build") };
+  const sealOpts = { ...agentOpts, ...stageSettings(target, "seal") };
+  const reviewOpts = { ...agentOpts, ...stageSettings(target, "review") };
 
   while (rec.state !== "done" && rec.state !== "stopped" && rec.state !== "waiting") {
     if (rec.state === "intake") {
-      const setup = runCommands(worktree, target.setup);
+      const setup = runCommands(worktree, target.setup, { timeoutMs: commandMs });
       writeFileSync(join(runDir, "setup.log"), setup.output);
-      if (!setup.ok) outcome = stop("setup failed, see setup.log");
+      if (setup.timedOut !== undefined) outcome = stop(timeoutReason("setup", setup.timedOut, commandMs));
+      else if (!setup.ok) outcome = stop("setup failed, see setup.log");
       else setState(rec, target.sealed && !rec.sealed ? "seal" : !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "seal") {
-      const reason = seal(rec, target, home, deps, agentOpts);
+      const reason = timedStage(rec, "seal", () => seal(rec, target, home, deps, sealOpts));
       if (reason) outcome = stop(reason, "stopped");
       else setState(rec, !rec.bench && (rec.plan ?? target.planGate) ? "plan" : "build", o);
     } else if (rec.state === "plan") {
@@ -723,7 +827,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const resume = rec.reply ? rec.sessionId : undefined;
       agentOpts.prompt = rec.reply && resume ? rec.reply : `${promptFor(rec.task.body, instructions, false)}\n## Now\n\nDo not change anything yet. Reply with a short plan: approach, files to touch, tests to add, open points.\n`;
       writeFileSync(join(runDir, "plan-prompt.md"), agentOpts.prompt);
-      const agent = deps.agent({ ...agentOpts, resume, plan: true }); // no schema: the last message is the plan text
+      const agent = timedStage(rec, "plan", () => deps.agent({ ...agentOpts, resume, plan: true })); // no schema: the last message is the plan text
       writeFileSync(join(runDir, "plan.json"), agent.stdout);
       rec.sessionId = agent.sessionId ?? rec.sessionId;
       if (!agent.ok) { outcome = stop(agent.reason); continue; }
@@ -743,12 +847,12 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       const resume = rec.reply ? rec.sessionId : undefined;
       agentOpts.prompt = rec.reply && resume ? `${replyText(rec)}\n${CONTRACT}` : promptFor(rec.task.body, instructions);
       writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
-      let agent = deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema });
+      let agent = timedStage(rec, "build", () => deps.agent({ ...agentOpts, resume, jsonSchema: resultJsonSchema }));
       if (resume && sessionGone(agent)) {
         rec.sessionId = undefined;
         agentOpts.prompt = freshPrompt(rec, instructions);
         writeFileSync(join(runDir, "prompt.md"), agentOpts.prompt);
-        agent = deps.agent({ ...agentOpts, jsonSchema: resultJsonSchema });
+        agent = timedStage(rec, "build", () => deps.agent({ ...agentOpts, jsonSchema: resultJsonSchema }));
       }
       writeFileSync(join(runDir, "agent.json"), agent.stdout);
       writeFileSync(join(runDir, "agent.err"), agent.stderr);
@@ -800,22 +904,24 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         }
       };
       // ADR 0014: the Gate and sealed tests must run on the code that will land.
-      const synced = rec.bench ? { reason: "", rounds: 0 } : syncWithBase(home, rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft);
+      const synced = rec.bench ? { reason: "", rounds: 0 } : timedStage(rec, "sync", () => syncWithBase(home, rec, target, worktree, deps, (p) => deps.agent({ ...agentOpts, prompt: p, resume: rec.sessionId, jsonSchema: resultJsonSchema }), commitLeft));
       if (synced.reason) { outcome = stop(synced.reason); continue; }
       log(home, rec, "verify: running the Gate");
-      const gate = deps.gate({
+      const repairAgent = (opts: Parameters<Deps["agent"]>[0]) => timedStage(rec, "repair", () => deps.agent(opts));
+      const gate = timedStage(rec, "gate", () => deps.gate({
         cwd: worktree,
         base,
         gate: target.gate,
+        timeoutMs: commandMs,
         rounds: Math.max(0, target.caps.repairRounds - synced.rounds),
         sessionId: rec.sessionId,
-        repair: (p, resume) => keepResult(deps.agent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
-      });
+        repair: (p, resume) => keepResult(repairAgent({ ...agentOpts, prompt: p, resume, jsonSchema: resultJsonSchema })),
+      }));
       writeFileSync(join(runDir, "gate.log"), gate.output);
       if (!gate.ok) { outcome = stop(gate.reason); continue; }
       commitLeft();
       if (target.sealed && rec.sealed?.length) {
-        const reason = runSealed(home, rec, target, worktree, runDir, base, deps, agentOpts, keepResult, commitLeft);
+        const reason = timedStage(rec, "sealed", () => runSealed(home, rec, target, worktree, runDir, base, deps, agentOpts, keepResult, commitLeft));
         if (reason) { outcome = stop(reason); continue; }
       }
       // ADR 0015: what decides is a run on a fresh checkout of the commit, which no ignored or untracked file can fool.
@@ -824,42 +930,44 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
         const names = rec.sealed.map((f) => f.path);
         for (const f of names) {
           mkdirSync(dirname(join(worktree, f)), { recursive: true });
-          copyFileSync(join(runDir, "sealed", f), join(worktree, f));
+          writeFileSync(join(worktree, f), stripSealMarker(readFileSync(join(runDir, "sealed", f))));
         }
         git(worktree, ["add", "--", ...names]);
         git(worktree, ["commit", "-q", "-m", SEALED_COMMIT, "--", ...names]);
       };
       commitSealed();
-      const fresh = () => {
+      const fresh = () => timedStage(rec, "fresh", () => {
         rec.review = undefined;
         const reviews = target.reviews;
-        const dir = reviews && mkdtempSync(join(runDir, "review-"));
-        const head = reviews && refSha(worktree, "HEAD");
+        const dir = (reviews || target.screenshots) && mkdtempSync(join(runDir, "review-"));
+        const head = dir && refSha(worktree, "HEAD");
         const env = dir && head ? { LIGHTSOUT_EVIDENCE: dir, LIGHTSOUT_ISSUE: issueOf(rec.task) ?? "", LIGHTSOUT_HEAD: head } : undefined;
         const sealed = target.sealed && rec.sealed?.length ? { command: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), files: rec.sealed } : undefined;
-        return freshCheck({ worktree, setup:target.setup, gate:target.gate, sealed,
+        return freshCheck({ worktree, setup:target.setup, gate:target.gate, sealed, commandTimeoutMs: commandMs,
           privateCheck: target.privateCheck ? {command:target.privateCheck,base:refSha(worktree,rec.syncedBase ?? base),sealedRun:sealed?.command ?? "", env} : undefined,
           review: reviews && dir && head ? cwd => {
             log(home, rec, "verify: " + reviews.map(r => r.name).join(", "));
-            return reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, agent:deps.agent, options:agentOpts });
+            return timedStage(rec, "review", () => reviewRevision({ cwd, rec, base:refSha(worktree,rec.syncedBase ?? base), head, dir, reviews, commands:commandsSection(target, "review"), agent:deps.agent, options:reviewOpts }));
           } : undefined,
         });
-      };
+      });
       let clean = fresh();
       writeFileSync(join(runDir, "fresh.log"), clean.output);
+      if (clean.timedOut) { outcome = stop(clean.timedOut); continue; }
       if (!clean.ok) {
         log(home, rec, "verify: failed in a fresh checkout");
         const stopReason = (c: typeof clean) => c.verdict && c.verdict.kind !== "accepted" ? privateStopReason(c.verdict) : freshStopReason(c.missing);
         if (clean.verdict?.kind === "refused") { outcome = stop(privateStopReason(clean.verdict)); continue; }
         if (!rec.sessionId) { outcome = stop(`${stopReason(clean)} (the agent has no session to resume)`); continue; }
         if (rec.sealed?.length) dropSealedCommit(worktree);
-        const a = keepResult(deps.agent({ ...agentOpts, prompt: clean.verdict ? privateRepairPrompt(clean.output, clean.verdict.kind === "accepted" ? undefined : clean.verdict.source) : freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
+        const a = keepResult(repairAgent({ ...agentOpts, prompt: clean.verdict ? privateRepairPrompt(clean.output, clean.verdict.kind === "accepted" ? undefined : clean.verdict.source) : freshRepairPrompt(clean.output, clean.missing), resume: rec.sessionId, jsonSchema: resultJsonSchema }));
         if (!a.ok) { outcome = stop(`fresh checkout repair round: ${a.reason}`); continue; }
         rec.sessionId = a.sessionId ?? rec.sessionId;
         commitLeft();
         commitSealed();
         clean = fresh();
         writeFileSync(join(runDir, "fresh.log"), clean.output);
+        if (clean.timedOut) { outcome = stop(clean.timedOut); continue; }
         if (!clean.ok) { outcome = stop(stopReason(clean)); continue; }
       }
       // Sealed test strength: informs the PR only, never the outcome.
@@ -872,16 +980,20 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
       }
       if (target.sealed && rec.sealed?.length && (target.sealed.mutants ?? 10) > 0) {
         try {
-          rec.mutation = mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, sealedCommand: sealedCommand(target.sealed.run, rec.sealed.map((f) => f.path)), sealedPaths: rec.sealed.map((f) => f.path), cap: target.sealed.mutants ?? 10 });
+          rec.mutation = timedStage(rec, "strength", () => mutationRun({ worktree, base: refSha(worktree, rec.syncedBase ?? base), setup: target.setup, setupTimeoutMs: commandMs, sealedCommand: sealedCommand(target.sealed!.run, rec.sealed!.map((f) => f.path)), sealedPaths: rec.sealed!.map((f) => f.path), cap: target.sealed!.mutants ?? 10 }));
         } catch (e) {
           log(home, rec, `verify: sealed test strength not measured: ${(e as Error).message}`);
         }
       }
+      // Tripwire: the marker of the stored sealed files in any commit the build made (added, even if removed again).
+      if (rec.sealMarker && git(worktree, ["log", "--format=%H", "-S", rec.sealMarker, `${base}..HEAD`]).trim()) notePeek(rec, "the commits");
+      saveTask(rec, home);
       setState(rec, "ship", o);
     } else if (rec.state === "ship") {
       const issue = issueOf(rec.task);
-      let syncHold: string | undefined = rec.syncError ? `not synced with the base: ${rec.syncError}` : undefined;
-      if (rec.syncedBase && !rec.syncError) {
+      const resumedPr = rec.pr; // set when an earlier attempt delivered and then died
+      let syncHold: string | undefined = sealPeekHold(rec) ?? (rec.syncError ? `not synced with the base: ${rec.syncError}` : undefined);
+      if (rec.syncedBase && !rec.syncError && !resumedPr) {
         // The base may have moved while verify ran: check the merged result again, up to 2 times.
         const err = fetchBase(worktree);
         let now = "";
@@ -899,41 +1011,66 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           syncHold = "base kept moving during verify";
         }
       }
-      outcome = Number(git(worktree, ["rev-list", "--count", `${base}..HEAD`])) > 0 ? "committed" : "no-changes";
+      outcome = resumedPr || Number(git(worktree, ["rev-list", "--count", `${base}..HEAD`])) > 0 ? "committed" : "no-changes";
       try {
-        if (outcome === "committed" && target.delivery !== "commit") {
+        if (outcome === "committed" && target.delivery !== "commit" && !resumedPr) {
           checkIssue(target,rec.task,deps);
           rec.head = refSha(worktree,"HEAD");
           if (target.reviews && (!rec.review || rec.review.head !== rec.head || rec.review.base !== rec.syncedBase)) throw new Error("No approval for the current revision and base");
           const gateOutput = readFileSync(join(runDir, "gate.log"), "utf8");
           const sealedLog = rec.sealed?.length && target.sealed ? readFileSync(join(runDir, "sealed.log"), "utf8").trim().split(/\r?\n/).at(-1)! : "";
           const hasSealed = !!(rec.sealed?.length && target.sealed);
-          const retryNote = rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "";
+          const peek = sealPeekHold(rec);
+          const peekNote = peek ? `**Held: ${peek}.** Treat the sealed tests as seen by the builder.\n\n` : "";
+          const retryNote = peekNote + (rec.retriedAfter ? `**Shipped on a retry.** An earlier attempt stopped: ${rec.retriedAfter}\n\n` : "");
           const stale = rec.resultStale;
-          const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "")) +(issue ? `\nCloses #${issue}\n` : "");
+          let shots = "";
+          const shotDir = target.screenshots && evidenceDir(runDir);
+          if (target.screenshots && target.delivery === "pr") {
+            try {
+              if (!shotDir) throw new Error("no evidence folder");
+              shots = publishScreenshots({ repo: target.path, dir: shotDir, names: target.screenshots, folder: rec.runId });
+            } catch (e) {
+              log(home, rec, `ship: screenshots not published: ${msg(e)}`);
+              shots = `## Screenshots\n\nNot published: ${msg(e).replace(/\s+/g, " ").slice(0, 300)}\n\n`;
+            }
+          }
+          const body = retryNote + prBody(stale ? `The agent's summary and Assumptions from the stopped attempt are left out: they described failures that the retry no longer shows. ${checksPassed(target, hasSealed, "on the retry")}.` : rec.summary ?? "", stale ? rec.lightsoutAssumptions ?? [] : allAssumptions(rec), gateOutput, rec.sealed?.length && target.sealed ? { files: rec.sealed.map((f) => f.path), result: sealedLog } : undefined, syncNotes(rec) + `${freshSentence(target, hasSealed)}\n\n` + (rec.mutation ? mutationSection(rec.mutation) : "") + shots) +(issue ? `\nCloses #${issue}\n` : "");
           rec.pr = deps.deliver({ delivery: target.delivery, repo: target.path, worktree, branch: rec.branch, base: target.base, task: rec.task.title, workItem: workItemOf(rec.task), body: (rec.review?.notes ?? "") + body });
           log(home, rec, `ship: delivered ${rec.pr ?? rec.branch}`);
+          saveTask(rec, home); // a crash from here on must not lose the PR
         }
       } catch (e) {
         outcome = stop(`delivery failed: ${msg(e)}`);
         continue;
       }
-      const canMerge = target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);
+      if (resumedPr) {
+        const st = deps.state ?? (deps.merge === mergePr ? prState : undefined);
+        if (st?.(target.path, resumedPr) === "MERGED") {
+          rec.merged = true;
+          rec.mergePending = undefined;
+          rec.mergeError = undefined;
+          log(home, rec, "ship: the PR was already merged");
+          runAfterMergeOnce(rec, target, home, deps);
+        }
+      }
+      const canMerge = !rec.merged && target.merge && rec.pr && rec.head && rec.sealed?.length && target.sealed && !isAzureRemote(rec.pr);
       // Risky changes (dependencies, CI, agent instructions, removed tests) get a person's look first; list them before the worktree goes.
+      const gitHere = existsSync(worktree) ? worktree : target.path; // worktrees share the repository's objects
       let reviewable: { reason: string; diff: string } | undefined;
       if (canMerge) {
         try {
-          const files = parseNameStatus(git(worktree, ["diff", "--name-status", "-z", rec.syncedBase ?? base, rec.head!]));
+          const files = parseNameStatus(git(gitHere, ["diff", "--name-status", "-z", rec.syncedBase ?? base, rec.head!]));
           const reason = mergeHoldReason(files, target.hold);
           rec.mergeHeld = syncHold ?? reason;
           // ADR 0016: an agent reviews a hold from the files only, never one from the sync, and never a change to CI or agent instructions.
-          if (!syncHold && reason && !humanOnlyFiles(files).length) reviewable = { reason, diff: git(worktree, ["diff", `${rec.syncedBase ?? base}..${rec.head!}`]) };
+          if (!syncHold && reason && !humanOnlyFiles(files).length) reviewable = { reason, diff: git(gitHere, ["diff", `${rec.syncedBase ?? base}..${rec.head!}`]) };
         } catch (e) {
           rec.mergeHeld = `could not list the changed files: ${msg(e)}`;
         }
       }
       if (canMerge && reviewable && rec.mergeHeld) {
-        const review = reviewHeld(rec, target, home, deps, agentOpts, reviewable.reason, reviewable.diff);
+        const review = timedStage(rec, "heldPr", () => reviewHeld(rec, target, home, deps, reviewOpts, reviewable.reason, reviewable.diff));
         const num = /(\d+)\/?$/.exec(rec.pr!)?.[1];
         const postOnPr = (text: string) => {
           try {
@@ -952,6 +1089,7 @@ export function advance(rec: TaskRecord, target: Target, home = join(homedir(), 
           if (postOnPr(body) && review.verdict === "approve") rec.mergeHeld = undefined;
         }
       }
+      if (sealPeekHold(rec)) rec.mergeHeld = sealPeekHold(rec); // never cleared by a held-PR review
       // Delivered: the branch keeps the work, so the worktree can go. Any other outcome keeps it to inspect.
       if (outcome === "committed") removed = removeWorktree(target.path, worktree);
       // Merge only with sealed tests that passed in verify (else the Task would not be here); after the worktree is gone, so --delete-branch can drop the local branch. Azure PRs stay drafts.
