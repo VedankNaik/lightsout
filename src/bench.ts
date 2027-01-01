@@ -345,7 +345,7 @@ function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target
       git(clone, ["commit", "-q", "-m", SEALED_COMMIT]);
     }
     // The Gate the pipeline uses, with no repair rounds.
-    const gate = (o.deps?.gate ?? gateWithRepairs)({ cwd: clone, base: entry.baseSha, gate: target.gate, rounds: 0, repair: () => { throw new Error("no repair rounds in the baseline"); } });
+    const gate = (o.deps?.gate ?? gateWithRepairs)({ cwd: clone, base: entry.baseSha, gate: target.gate, passEnv: target.passEnv, rounds: 0, repair: () => { throw new Error("no repair rounds in the baseline"); } });
     if (!gate.ok) {
       out.outcome = "fail";
       out.reason = gate.reason || "the Gate failed";
@@ -353,7 +353,7 @@ function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target
     }
     const sealed = files.length ? { command: sealedCommand(target.sealed!.run, files.map((f) => f.path)), files } : undefined;
     const checked = freshCheck({
-      worktree: clone, setup: target.setup, gate: target.gate, sealed,
+      worktree: clone, passEnv: target.passEnv, setup: target.setup, gate: target.gate, sealed,
       privateCheck: target.privateCheck ? { command: target.privateCheck, base: entry.baseSha, sealedRun: sealed?.command ?? "" } : undefined,
     });
     out.outcome = checked.ok ? "pass" : "fail";
