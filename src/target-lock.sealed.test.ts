@@ -97,7 +97,7 @@ function world(issues: Issue[]) {
   const file = join(root, "targets", `${target}.json`);
   created.push(file);
   mkdirSync(join(root, "targets"), { recursive: true });
-  writeFileSync(file, JSON.stringify({ path: repo, base: "main", intake: "github", pickup: "label:ready-for-agent", delivery: "commit", notify: [], gate: ["node --version"], caps: { maxTurns: 5, maxBudgetUsd: 10, wallMinutes: 5, repairRounds: 0 } }));
+  writeFileSync(file, JSON.stringify({ path: repo, base: "main", intake: "github", pickup: "label:ready-for-agent", delivery: "commit", notify: [], passEnv: ["NODE_OPTIONS", "STUB_SCRIPT"], gate: ["node --version"], caps: { maxTurns: 5, maxBudgetUsd: 10, wallMinutes: 5, repairRounds: 0 } }));
   const home = tmp();
   const ghIssues = join(assets, `${target}.issues.json`);
   writeFileSync(ghIssues, JSON.stringify(issues.map((i) => ({ number: i.number, title: `Issue ${i.number}`, body: i.body }))));

@@ -23,6 +23,16 @@ lightsout ships no skills, and agent calls skip your own Claude config, so a bui
 
 A missing or relative path fails when the Target loads. Update the path after a plugin update changes its version folder.
 
+## Environment variables
+
+The agent and the setup and Gate commands get a short default list of variables (`PATH`, home, temp, locale, proxy, git identity, `ANTHROPIC_*`, `CLAUDE_CODE_*` and similar), not the whole shell. Name any others in the Target's `passEnv`:
+
+```jsonc
+"passEnv": ["NPM_TOKEN", "DATABASE_URL"]
+```
+
+This limits accidental exposure only: the agent still runs as you ([ADR 0008](docs/adr/0008-host-worktrees-no-docker.md)). GitHub tokens stay out unless named.
+
 ## Run
 
 ```

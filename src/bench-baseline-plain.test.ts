@@ -24,6 +24,7 @@ function setup(plain: (prompt: string, cwd: string) => AgentRun, lightsout: (cwd
   git(repo, ["commit", "-q", "--allow-empty", "-m", "one"]);
   const sha = git(repo, ["rev-parse", "HEAD"]);
   const prompts: string[] = [];
+  const gateCalls: (string[] | undefined)[] = [];
   const work = (content: string, cwd: string) => {
     writeFileSync(join(cwd, "a.txt"), content);
     git(cwd, ["add", "-A"]);
@@ -36,7 +37,7 @@ function setup(plain: (prompt: string, cwd: string) => AgentRun, lightsout: (cwd
       if (o.jsonSchema) { lightsout(o.cwd); work("ok", o.cwd); return { ok: true, reason: "", costUsd: 1, sessionId: "s", text: JSON.stringify({ summary: "x", assumptions: [] }), stdout: "{}", stderr: "", turns: 2 }; }
       return plain(o.prompt, o.cwd);
     },
-    gate: () => ({ ok: true, output: "gate", reason: "" }),
+    gate: (g: { passEnv?: string[] }) => { gateCalls.push(g.passEnv); return { ok: true, output: "gate", reason: "" }; },
     deliver: () => { throw new Error("deliver must not run"); },
     merge: () => { throw new Error("merge must not run"); },
     post: () => { throw new Error("post must not run"); },
@@ -56,7 +57,7 @@ function setup(plain: (prompt: string, cwd: string) => AgentRun, lightsout: (cwd
   const configFile = join(tmp(), "t.json");
   writeFileSync(configFile, "{}");
   const home = tmp();
-  return { prompts, run: (o: { runs?: number; baseline?: boolean } = {}) => benchRun({ name: "t", target, suiteFile, configFile, root: process.cwd(), home, deps, ...o }) };
+  return { prompts, gateCalls, run: (o: { runs?: number; baseline?: boolean } = {}) => benchRun({ name: "t", target, suiteFile, configFile, root: process.cwd(), home, deps, ...o }) };
 }
 
 const ok = (): AgentRun => ({ ok: true, reason: "", costUsd: 0.25, text: "done", stdout: "", stderr: "", turns: 4 });
@@ -74,4 +75,12 @@ test("an infrastructure stop in the plain call is an error and stays out of the 
   const { lines } = s.run({ baseline: true });
   expect(lines.find((l) => l.startsWith("baseline: "))).toMatch(/^baseline: pass rate 0\/0,/);
   expect(lines).toContain("#1 plain error");
+});
+
+test("the baseline replay's Gate gets the same passEnv as its setup: the shell's variables", () => {
+  process.env.LO_BASELINE_VAR = "1";
+  const s = setup(ok, () => {});
+  s.run({ baseline: true });
+  expect(s.gateCalls.length).toBeGreaterThan(0);
+  expect(s.gateCalls.every((p) => p?.includes("LO_BASELINE_VAR"))).toBe(true);
 });

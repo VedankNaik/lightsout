@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentRun } from "./agent.ts";
 import { tidyFiles } from "./tidy.ts";
-import { agentEnv } from "./git.ts";
+import { agentEnvFor } from "./git.ts";
 
 /** Runs shell commands in cwd, stopping at the first failure. `status` is the exit code of the failing (or last) command; null when it was killed or never started. */
 const WATCHDOG_TIMEOUT_STATUS = 197;
@@ -43,11 +43,12 @@ function winShims(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** The stop reason for a command that hit its time limit; a timeout is not a test failure. */
 export const timeoutReason = (what: string, command: string, timeoutMs: number) => `${what} command timed out after ${Math.round((timeoutMs / 60_000) * 100) / 100} minutes and was killed: ${command}`;
 
-export function runCommands(cwd: string, commands: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): { ok: boolean; output: string; status: number | null; timedOut?: string } {
+export function runCommands(cwd: string, commands: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number; passEnv?: string[] } = {}): { ok: boolean; output: string; status: number | null; timedOut?: string } {
   let output = "";
   let status: number | null = 0;
+  const base = agentEnvFor(opts.passEnv);
   for (const command of commands) {
-    const env = winShims(opts.env ? { ...agentEnv, ...opts.env } : agentEnv);
+    const env = winShims(opts.env ? { ...base, ...opts.env } : base);
     // With a time limit the command runs under a watchdog that kills the whole process tree, not just the shell:
     // a hung grandchild would otherwise keep holding the working folder (EPERM on Windows when it is removed).
     const r = opts.timeoutMs === undefined
@@ -75,6 +76,8 @@ export function gateWithRepairs(o: {
   /** Ref the Run started from; files changed since it are stripped of a leading BOM before each Gate. */
   base: string;
   gate: string[];
+  /** Extra environment variable names the Target passes on. */
+  passEnv?: string[];
   /** Time limit for each Gate command; a command that hits it stops the Gate without a repair round. */
   timeoutMs?: number;
   rounds: number;
@@ -83,7 +86,7 @@ export function gateWithRepairs(o: {
 }): { ok: boolean; output: string; reason: string } {
   let sessionId = o.sessionId;
   tidyFiles(o.cwd, o.base);
-  const runGate = () => runCommands(o.cwd, o.gate, { timeoutMs: o.timeoutMs });
+  const runGate = () => runCommands(o.cwd, o.gate, { passEnv: o.passEnv, timeoutMs: o.timeoutMs });
   const timedOut = (g: ReturnType<typeof runCommands>) => g.timedOut !== undefined ? { ...g, reason: timeoutReason("Gate", g.timedOut, o.timeoutMs!) } : undefined;
   let g = runGate();
   if (timedOut(g)) return timedOut(g)!;

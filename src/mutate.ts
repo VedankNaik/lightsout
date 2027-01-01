@@ -62,6 +62,7 @@ export function mutationRun(o: {
   worktree: string;
   base: string;
   setup: string[];
+  passEnv?: string[];
   sealedCommand: string;
   sealedPaths: string[];
   cap: number;
@@ -76,7 +77,7 @@ export function mutationRun(o: {
   const path = join(dir, "checkout");
   try {
     git(o.worktree, ["worktree", "add", "-q", "--detach", path, "HEAD"]);
-    if (!runCommands(path, o.setup, { timeoutMs: o.setupTimeoutMs }).ok) return undefined;
+    if (!runCommands(path, o.setup, { passEnv: o.passEnv, timeoutMs: o.setupTimeoutMs }).ok) return undefined;
     const sealed = new Set(o.sealedPaths);
     const changed = parseChangedLines(git(path, ["-c", "core.quotepath=false", "diff", "-U0", "--ignore-cr-at-eol", "--no-color", "--no-ext-diff", "--no-renames", `${o.base}..HEAD`]));
     const perFile = new Map<string, Candidate[]>();
@@ -102,7 +103,7 @@ export function mutationRun(o: {
       lines[c.line - 1] = t.slice(0, c.col) + c.to + t.slice(c.col + c.from.length);
       writeFileSync(abs, lines.join("\n"));
       let r: ReturnType<typeof runCommands>;
-      try { r = runCommands(path, [o.sealedCommand], { timeoutMs: left }); } finally { git(path, ["checkout", "--", c.file]); }
+      try { r = runCommands(path, [o.sealedCommand], { timeoutMs: left, passEnv: o.passEnv }); } finally { git(path, ["checkout", "--", c.file]); }
       // No exit status means the time ran out mid-run: that run says nothing.
       if (r.status === null) { result.cutShort = true; break; }
       result.planted++;

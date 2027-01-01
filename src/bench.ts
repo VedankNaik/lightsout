@@ -163,7 +163,8 @@ export function benchRun(o: BenchOptions): { lines: string[]; file: string; resu
   const model = o.model ?? o.target.model;
   // --model compares one model across the pipeline, so it replaces any per-stage model too.
   const stages = o.model && o.target.stages ? Object.fromEntries(Object.entries(o.target.stages).map(([k, v]) => [k, { ...v, model: undefined }])) : o.target.stages;
-  const target: Target = { ...o.target, model, stages };
+  // A replay must behave as the person's own shell would, so its results compare with their builds: it passes every variable on.
+  const target: Target = { ...o.target, model, stages, passEnv: [...(o.target.passEnv ?? []), ...Object.keys(process.env)] };
   const outcomeLines: string[] = [];
   const results: Results = {
     lightsout: git(o.root, ["rev-parse", "HEAD"]),
@@ -301,7 +302,7 @@ function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target
   try {
     rmSync(clone, { recursive: true, force: true, maxRetries: 3 }); // left by a killed attempt
     cloneAt(target.path, entry.baseSha, clone);
-    const setup = runCommands(clone, target.setup);
+    const setup = runCommands(clone, target.setup, { passEnv: target.passEnv });
     if (!setup.ok) {
       out.outcome = "fail";
       out.reason = "setup failed";
@@ -344,7 +345,7 @@ function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target
       git(clone, ["commit", "-q", "-m", SEALED_COMMIT]);
     }
     // The Gate the pipeline uses, with no repair rounds.
-    const gate = (o.deps?.gate ?? gateWithRepairs)({ cwd: clone, base: entry.baseSha, gate: target.gate, rounds: 0, repair: () => { throw new Error("no repair rounds in the baseline"); } });
+    const gate = (o.deps?.gate ?? gateWithRepairs)({ cwd: clone, base: entry.baseSha, gate: target.gate, passEnv: target.passEnv, rounds: 0, repair: () => { throw new Error("no repair rounds in the baseline"); } });
     if (!gate.ok) {
       out.outcome = "fail";
       out.reason = gate.reason || "the Gate failed";
@@ -352,7 +353,7 @@ function baselineReplay(o: { entry: BenchEntry; n: number; clone: string; target
     }
     const sealed = files.length ? { command: sealedCommand(target.sealed!.run, files.map((f) => f.path)), files } : undefined;
     const checked = freshCheck({
-      worktree: clone, setup: target.setup, gate: target.gate, sealed,
+      worktree: clone, passEnv: target.passEnv, setup: target.setup, gate: target.gate, sealed,
       privateCheck: target.privateCheck ? { command: target.privateCheck, base: entry.baseSha, sealedRun: sealed?.command ?? "" } : undefined,
     });
     out.outcome = checked.ok ? "pass" : "fail";

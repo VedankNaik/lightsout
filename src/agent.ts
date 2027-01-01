@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { STALL_EXIT, TIMEOUT_EXIT } from "./agent-runner.ts";
-import { agentEnv } from "./git.ts";
+import { agentEnvFor } from "./git.ts";
 
 const runner = fileURLToPath(new URL("./agent-runner.ts", import.meta.url));
 
@@ -71,6 +71,8 @@ export function runAgent(o: {
   jsonSchema?: object;
   /** Plugin folders the Target opted in to. */
   plugins?: string[];
+  /** Extra environment variable names the Target passes on. */
+  passEnv?: string[];
   /** Where tool calls go as Activities: the Target's feed in home, each line starting with prefix. */
   feed?: { home: string; target: string; prefix: string };
   /** Text that must not turn up in the agent's stream: the marker in the stored sealed files. */
@@ -90,7 +92,7 @@ export function runAgent(o: {
     timeout: o.timeoutMs + 120_000,
     // Background tasks restart the session after its answer, so the JSON would hold only that last turn.
     // The user's own sessions on this Target share the per-repo auto memory; builds must not read or write it.
-    env: { ...agentEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+    env: { ...agentEnvFor(o.passEnv), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
   });
   const base = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", costUsd: 0 };
   if (r.error) return { ...base, ok: false, reason: r.error.message };

@@ -53,6 +53,8 @@ export const Target = z.object({
   model: z.string().default("claude-sonnet-5-5"),
   // Claude Code plugin folders for every agent call (ADR 0013). The Target opts in; lightsout assumes none.
   plugins: pluginFolders.default([]),
+  // Names of environment variables to pass to the agent, setup and Gate commands on top of the short default list.
+  passEnv: z.array(z.string().min(1)).default([]),
   // Optional per-stage model and plugins; each falls back to the Target's own. A stage `plugins` list replaces the Target's (an empty list means none).
   stages: z.object({ seal: StageSettings.optional(), build: StageSettings.optional(), review: StageSettings.optional() }).optional(),
   notify: z.array(Channel).default(process.platform === "win32" ? [{ kind: "toast", on: ["waiting", "done", "stopped"] }] : []),
@@ -90,9 +92,9 @@ export const Target = z.object({
     if (!isHeld(rel, t.hold)) fail(word, "must live outside the Target's path, which the agent controls, or under a hold entry");
   });
 });
-// commandMinutes and stallMinutes are optional in the type so a Target built by hand need not list it; parsing always fills it.
+// passEnv, commandMinutes and stallMinutes are optional in the type so a Target built by hand need not list it; parsing always fills it.
 type Parsed = z.infer<typeof Target>;
-export type Target = Omit<Parsed, "caps"> & { caps: Omit<Parsed["caps"], "commandMinutes" | "stallMinutes"> & { commandMinutes?: number; stallMinutes?: number } };
+export type Target = Omit<Parsed, "caps" | "passEnv"> & { passEnv?: string[]; caps: Omit<Parsed["caps"], "commandMinutes" | "stallMinutes"> & { commandMinutes?: number; stallMinutes?: number } };
 
 export function loadTarget(file: string): Target {
   const parsed = Target.safeParse(JSON.parse(readFileSync(file, "utf8")));
